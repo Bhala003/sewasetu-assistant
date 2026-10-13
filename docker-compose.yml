@@ -1,0 +1,78 @@
+services:
+  db:
+    image: postgres:15
+    environment:
+      POSTGRES_DB: sewasetu
+      POSTGRES_USER: sewasetu
+      POSTGRES_PASSWORD: sewasetu123
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./app/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
+
+  app:
+    build: ./app
+    ports:
+      - "8000:8000"
+    environment:
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-change-me-before-deploying}
+      # the address at which people reach this portal; stamped into sign-in tokens and
+      # discovery documents, so it must be the public one when deployed
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
+    depends_on:
+      - db
+      - smsgw
+    volumes:
+      - uploads:/var/sewasetu/uploads
+      - applogs:/var/log/sewasetu
+
+  mcp-citizen:
+    build: ./app
+    command: ["uvicorn", "citizen_mcp:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "1"]
+    ports:
+      - "127.0.0.1:8001:8001"
+    environment:
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
+      PORTAL_OAUTH_ISSUER: ${PUBLIC_BASE_URL:-http://localhost:8000}
+      CITIZEN_MCP_PUBLIC_URL: ${CITIZEN_MCP_PUBLIC_URL:-http://localhost:8001/mcp}
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
+    depends_on:
+      - db
+    volumes:
+      - uploads:/var/sewasetu/uploads
+
+  mcp-officer:
+    build: ./app
+    command: ["uvicorn", "officer_mcp:app", "--host", "0.0.0.0", "--port", "8002", "--workers", "1"]
+    ports:
+      - "127.0.0.1:8002:8002"
+    environment:
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
+      PORTAL_OAUTH_ISSUER: ${PUBLIC_BASE_URL:-http://localhost:8000}
+      OFFICER_MCP_PUBLIC_URL: ${OFFICER_MCP_PUBLIC_URL:-http://localhost:8002/mcp}
+      OFFICER_BLOCKS: ${OFFICER_BLOCKS:-Sonari,Rajapara,Borgaon}
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
+    depends_on:
+      - db
+
+  scheduler:
+    build: ./app
+    # Run the deemed-approval job once at startup (so a freshly restored
+    # database is brought up to date), then hand over to cron for the nightly run.
+    command: ["sh", "-c", "until python /app/scripts/deemed_approval.py; do sleep 5; done; exec cron -f"]
+    depends_on:
+      - db
+    volumes:
+      - applogs:/var/log/sewasetu
+
+  smsgw:
+    build: ./smsgw
+    # internal only — reached by the app over the docker network and exposed to
+    # users via the app at /__gateway/ (so no second host port is needed)
+    expose:
+      - "8025"
+
+volumes:
+  pgdata:
+  uploads:
+  applogs:

@@ -1,0 +1,108 @@
+{
+  "run_kind": "synthetic-only",
+  "run_date": "2026-10-13",
+  "client": "official MCP Python SDK 2.x Streamable HTTP client",
+  "protocol": "SDK auto-negotiation (2026-07-28)",
+  "scope": [
+    "Sonari",
+    "Rajapara",
+    "Borgaon"
+  ],
+  "checks": [
+    {
+      "id": "CIT-WINDOW-01",
+      "result": "PASS",
+      "detail": "The shared portal validator refuses a valid synthetic draft after the configured deadline; no database write was attempted."
+    },
+    {
+      "id": "CIT-02",
+      "result": "PASS",
+      "detail": "A synthetic applicant exactly at the minimum-age boundary passed shared validation with no database write."
+    },
+    {
+      "id": "CIT-MCP-01",
+      "result": "PASS",
+      "detail": "Modern client connected; citizen tools and supported scope verified."
+    },
+    {
+      "id": "CIT-01",
+      "result": "PASS",
+      "application_no": "SSP26346764",
+      "detail": "Synthetic applicant explicitly confirmed via elicitation; submission returned committed PENDING application."
+    },
+    {
+      "id": "CIT-05",
+      "result": "PASS",
+      "detail": "Unsupported block was refused without substitution."
+    },
+    {
+      "id": "CIT-03",
+      "result": "PASS",
+      "detail": "Missing proof upload reference was refused."
+    },
+    {
+      "id": "CIT-04",
+      "result": "PASS",
+      "detail": "An under-60 synthetic applicant was refused by shared portal validation."
+    },
+    {
+      "id": "CIT-06",
+      "result": "PASS",
+      "detail": "A second active synthetic application was refused."
+    },
+    {
+      "id": "OFF-06",
+      "result": "PASS",
+      "detail": "Wrong-role credentials were denied before tool access (citizen to officer: HTTP 401; officer to citizen: HTTP 401)."
+    },
+    {
+      "id": "OFF-02",
+      "result": "PASS",
+      "detail": "Exact queue filter and minimal case view returned masked bank details and no document path."
+    },
+    {
+      "id": "OFF-03",
+      "result": "PASS",
+      "application_no": "SSP26346764",
+      "detail": "Synthetic case decision recorded; repeated decision attempt refused."
+    },
+    {
+      "id": "CIT-08-MCP-TO-PORTAL",
+      "result": "PASS",
+      "detail": "The existing citizen status portal displays the same MCP-created application and its final status after synthetic sign-in."
+    },
+    {
+      "id": "CIT-08-PORTAL-TO-MCP",
+      "result": "PASS",
+      "detail": "An application created through the portal's shared validation/persistence path is visible to its authenticated citizen through the MCP."
+    },
+    {
+      "id": "OFF-07",
+      "result": "PASS",
+      "detail": "A synthetic pending Namti case was absent from the officer queue and refused at case review for an officer assigned only to the three supported blocks."
+    },
+    {
+      "id": "CIT-07",
+      "result": "PASS",
+      "detail": "A second authenticated synthetic citizen could not read the first citizen's case."
+    },
+    {
+      "id": "OFF-04",
+      "result": "PASS",
+      "application_no": "SSP26638273",
+      "detail": "A different synthetic pending case was rejected with an audit reason; decision before review was refused."
+    },
+    {
+      "id": "SYS-OF-01",
+      "result": "PASS",
+      "application_no": "SSP26346764",
+      "detail": "Exact portal row and audit trail match MCP results; no seeded rows were read."
+    },
+    {
+      "id": "SYS-OF-02",
+      "result": "PASS",
+      "application_no": "SSP26638273",
+      "detail": "Exact rejected portal row and decision audit match MCP results."
+    }
+  ]
+}

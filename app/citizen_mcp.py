@@ -1,0 +1,454 @@
+"""Citizen-facing MCP service. Portal functions and PostgreSQL remain authoritative."""
+import asyncio
+import base64
+import binascii
+import hashlib
+import json
+import os
+import re
+import secrets
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Annotated, Any
+from urllib.parse import urlparse
+
+import jwt
+from jwt.algorithms import RSAAlgorithm
+from mcp.server import MCPServer
+from mcp.server.auth.provider import AccessToken, TokenVerifier
+from mcp.server.auth.settings import AuthSettings
+from mcp.server.auth.middleware.auth_context import get_access_token
+from mcp.server.mcpserver import Context, Elicit, ElicitationResult, Resolve
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import BaseModel, ConfigDict
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+from mcp.server.transport_security import TransportSecuritySettings
+
+import app as portal
+import oauth as portal_oauth
+
+
+ISSUER = os.environ.get("PORTAL_OAUTH_ISSUER", "http://localhost:8000").rstrip("/")
+RESOURCE = os.environ.get("CITIZEN_MCP_PUBLIC_URL", "http://localhost:8001/mcp").rstrip("/")
+ALLOWED_BLOCKS = {"Sonari", "Rajapara", "Borgaon"}
+MAX_UPLOAD = 5 * 1024 * 1024
+TTL_SECONDS = 300
+MAX_PENDING = 500
+UPLOAD_ROOT = Path(portal.UPLOAD_DIR) / "mcp"
+
+
+class PortalTokenVerifier(TokenVerifier):
+    """Verify portal JWTs against the portal's published key and exact MCP audience."""
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        try:
+            unverified = jwt.get_unverified_header(token)
+            keys = portal_oauth.public_jwks()["keys"]
+            jwk = next((key for key in keys if key.get("kid") == unverified.get("kid")), None)
+            if not jwk or unverified.get("alg") != "RS256":
+                return None
+            public_key = RSAAlgorithm.from_jwk(jwk)
+            claims = jwt.decode(token, public_key, algorithms=["RS256"],
+                                audience=RESOURCE, issuer=ISSUER)
+            if claims.get("kind") != "access":
+                return None
+            scopes = ["citizen"] if claims.get("role") == "citizen" and claims.get("scope") == "citizen" else []
+            return AccessToken(
+                token=token,
+                client_id=str(claims.get("client_id", "")),
+                scopes=scopes,
+                expires_at=claims.get("exp"),
+                resource=RESOURCE,
+                subject=claims["sub"],
+                claims=claims,
+            )
+        except (jwt.PyJWTError, StopIteration, KeyError, TypeError, ValueError):
+            return None
+
+
+token_verifier = PortalTokenVerifier()
+
+# Draft/upload references are random, subject-bound, short-lived and deliberately
+# process-local. The compose service runs one worker; restart invalidates drafts.
+_LOCK = asyncio.Lock()
+_UPLOADS: dict[str, dict[str, Any]] = {}
+_DRAFTS: dict[str, dict[str, Any]] = {}
+
+
+def _reference_key(reference: str) -> str:
+    return hashlib.sha256(reference.encode("utf-8")).hexdigest()
+
+
+def _tool_error(code: str, message: str, **details):
+    raise ToolError(json.dumps({"code": code, "message": message, **details}, ensure_ascii=False))
+
+
+class ExplicitConfirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm: bool
+
+
+class ApplicationFields(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    applicant_name: str | None = None
+    dob: str | None = None
+    gender: str | None = None
+    marital_status: str | None = None
+    husband_name: str | None = None
+    village: str | None = None
+    block: str | None = None
+    bank_account: str | None = None
+    ifsc: str | None = None
+
+
+async def _expiry_cleanup() -> None:
+    while True:
+        await asyncio.sleep(30)
+        async with _LOCK:
+            _prune()
+
+
+@asynccontextmanager
+async def _service_lifespan(_server):
+    cleanup_task = asyncio.create_task(_expiry_cleanup())
+    try:
+        yield {}
+    finally:
+        cleanup_task.cancel()
+        try:
+            await cleanup_task
+        except asyncio.CancelledError:
+            pass
+
+
+server = MCPServer(
+    "Sewa Setu Citizen Assistant",
+    lifespan=_service_lifespan,
+    token_verifier=token_verifier,
+    auth=AuthSettings(
+        issuer_url=ISSUER,
+        resource_server_url=RESOURCE,
+        required_scopes=["citizen"],
+        validate_token_resource=True,
+    ),
+)
+
+
+def _subject(ctx: Context) -> tuple[str, str]:
+    access = get_access_token()
+    if (not access or "citizen" not in access.scopes
+            or (access.claims or {}).get("role") != "citizen"
+            or not access.subject or not access.subject.startswith("citizen:")):
+        raise PermissionError("Sign in to the citizen account before continuing.")
+    return access.subject, access.subject.split(":", 1)[1]
+
+
+def _prune(now: float | None = None) -> None:
+    now = now or time.time()
+    for ref, item in list(_UPLOADS.items()):
+        if item["expires"] <= now:
+            _UPLOADS.pop(ref, None)
+            if not item.get("used"):
+                try:
+                    Path(item["path"]).unlink(missing_ok=True)
+                except OSError:
+                    pass
+    for ref, item in list(_DRAFTS.items()):
+        if item["expires"] <= now:
+            _DRAFTS.pop(ref, None)
+
+
+def _bounded_cache(cache: dict, item: dict) -> None:
+    if len(cache) >= MAX_PENDING:
+        oldest = min(cache, key=lambda key: cache[key]["created"])
+        removed = cache.pop(oldest)
+        if cache is _UPLOADS and not removed.get("used"):
+            try:
+                Path(removed["path"]).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+async def _upload(request: Request) -> JSONResponse:
+    origin = request.headers.get("origin")
+    if origin:
+        origin_host = (urlparse(origin).hostname or "").lower()
+        allowed_origins = {item.strip().lower() for item in os.environ.get("MCP_ALLOWED_ORIGINS", "").split(",") if item.strip()}
+        if origin.lower() not in allowed_origins and origin_host not in {"localhost", "127.0.0.1", "::1"}:
+            return JSONResponse({"error": "origin not allowed"}, status_code=403)
+    auth_header = request.headers.get("authorization", "")
+    scheme, _, bearer = auth_header.partition(" ")
+    access = await token_verifier.verify_token(bearer) if scheme.lower() == "bearer" else None
+    if not access or not access.subject:
+        return JSONResponse({"error": "unauthorized"}, status_code=401,
+                            headers={"WWW-Authenticate": f'Bearer resource_metadata="{RESOURCE.rsplit("/", 1)[0]}/.well-known/oauth-protected-resource/mcp"'})
+    if "citizen" not in access.scopes or (access.claims or {}).get("role") != "citizen":
+        return JSONResponse({"error": "insufficient_scope"}, status_code=403)
+
+    form = await request.form(max_files=1, max_fields=1, max_part_size=MAX_UPLOAD)
+    upload = form.get("file")
+    if not upload or not getattr(upload, "filename", None):
+        return JSONResponse({"error": "Choose a JPG, PNG, or PDF age-proof file."}, status_code=400)
+    suffix = Path(upload.filename).suffix.lower()
+    if suffix not in {".jpg", ".jpeg", ".png", ".pdf"}:
+        return JSONResponse({"error": "The portal accepts JPG, PNG, or PDF files."}, status_code=400)
+    content = await upload.read(MAX_UPLOAD + 1)
+    if len(content) > MAX_UPLOAD:
+        return JSONResponse({"error": "The file must be 5 MB or smaller."}, status_code=413)
+
+    UPLOAD_ROOT.mkdir(parents=True, exist_ok=True)
+    filename = secrets.token_hex(20) + suffix
+    path = UPLOAD_ROOT / filename
+    path.write_bytes(content)
+    reference = secrets.token_urlsafe(32)
+    now = time.time()
+    async with _LOCK:
+        _prune(now)
+        _bounded_cache(_UPLOADS, {"created": now})
+        _UPLOADS[_reference_key(reference)] = {
+            "subject": access.subject, "path": str(path), "created": now,
+            "expires": now + TTL_SECONDS, "used": False,
+        }
+    return JSONResponse({"age_proof_upload_ref": reference, "expires_in_seconds": TTL_SECONDS})
+
+
+@server.tool()
+def get_scheme_information() -> dict[str, Any]:
+    """Explain the current old-age pension rules and limits for agent applications."""
+    return {
+        "scheme_name": "Sewa Setu Old Age Pension Scheme",
+        "minimum_age": portal.MIN_AGE,
+        "benefit_amount_inr_per_month": 250,
+        "sla_days": portal.SLA_DAYS,
+        "application_deadline": portal.SCHEME_DEADLINE.isoformat(),
+        "supported_blocks": sorted(ALLOWED_BLOCKS),
+        "required_fields": ["name", "date of birth", "village", "block", "bank account", "age-proof upload"],
+        "residency": "Prototype accepts a declared village in a supported block; formal proof policy is unresolved.",
+        "age_proof": "The portal checks that an upload is present and has an accepted file type/size; it does not verify document contents or category.",
+    }
+
+
+@server.tool()
+async def prepare_application(application: ApplicationFields, age_proof_upload_ref: str,
+                              ctx: Context) -> dict[str, Any]:
+    """Validate a draft with portal rules and return a summary for applicant confirmation."""
+    subject, mobile = _subject(ctx)
+    application = application.model_dump(exclude_none=True)
+    if application.get("block") not in ALLOWED_BLOCKS:
+        _tool_error("BLOCK_OUT_OF_SCOPE", "Applications through the assistant are available only in Sonari, Rajapara, and Borgaon.")
+    now = time.time()
+    with_upload = _UPLOADS.get(_reference_key(age_proof_upload_ref))
+    if not with_upload or with_upload["subject"] != subject or with_upload["expires"] <= now or with_upload.get("used"):
+        _tool_error("UPLOAD_INVALID", "Upload the age-proof document again; this upload reference is missing, expired, or belongs to another sign-in.")
+    errors, cleaned = portal.validate_application(application, with_upload["path"])
+    if errors:
+        _tool_error("VALIDATION_FAILED", "The portal's shared validation found fields to correct.", field_errors=errors)
+    summary = {
+        "applicant_name": cleaned["applicant_name"],
+        "date_of_birth": cleaned["dob"].strftime("%d/%m/%Y"),
+        "village": cleaned["village"],
+        "block": cleaned["block"],
+        "bank_account_masked": "••••" + cleaned["bank_account"][-4:],
+        "ifsc": cleaned["ifsc"],
+        "age_proof_uploaded": True,
+        "mobile_masked": "••••" + mobile[-4:],
+    }
+    ref = secrets.token_urlsafe(32)
+    async with _LOCK:
+        _prune(now)
+        _bounded_cache(_DRAFTS, {"created": now})
+        _DRAFTS[_reference_key(ref)] = {"created": now, "expires": now + TTL_SECONDS,
+                        "subject": subject, "mobile": mobile,
+                        "application": application, "upload_ref": age_proof_upload_ref,
+                        "summary": summary}
+    return {"valid": True, "confirmation_id": ref, "expires_in_seconds": TTL_SECONDS, "summary": summary}
+
+
+async def _submission_confirmation(confirmation_id: str, ctx: Context) -> Elicit[ExplicitConfirmation]:
+    """Elicit the prepared summary with support for both MCP protocol eras."""
+    subject, _mobile = _subject(ctx)
+    draft = _DRAFTS.get(_reference_key(confirmation_id))
+    if not draft or draft["subject"] != subject or draft["expires"] <= time.time():
+        _tool_error("CONFIRMATION_EXPIRED", "Prepare the application again; this confirmation has expired or was already used.")
+    upload = _UPLOADS.get(_reference_key(draft["upload_ref"]))
+    if not upload or upload["subject"] != subject or upload["expires"] <= time.time() or upload.get("used"):
+        _tool_error("UPLOAD_INVALID", "Upload the age-proof document again before submitting.")
+    prompt = (
+        "Read each field aloud first when the client supports voice, then ask the applicant to confirm. "
+        "Selecting Confirm authorizes submission; Cancel leaves it unsubmitted. Audio is not required "
+        "and must never be treated as consent.\n"
+        + json.dumps(draft["summary"], ensure_ascii=False)
+    )
+    return Elicit(prompt, ExplicitConfirmation)
+
+
+@server.tool()
+async def submit_application(
+    confirmation_id: str,
+    confirmation: Annotated[ElicitationResult[ExplicitConfirmation], Resolve(_submission_confirmation)],
+    ctx: Context,
+) -> dict[str, Any]:
+    """Submit a prepared application after the applicant has explicitly confirmed its summary."""
+    subject, mobile = _subject(ctx)
+    draft_key = _reference_key(confirmation_id)
+    draft = _DRAFTS.get(draft_key)
+    if not draft or draft["subject"] != subject or draft["expires"] <= time.time():
+        _tool_error("CONFIRMATION_EXPIRED", "Prepare the application again; this confirmation has expired or was already used.")
+    upload = _UPLOADS.get(_reference_key(draft["upload_ref"]))
+    if not upload or upload["subject"] != subject or upload["expires"] <= time.time() or upload.get("used"):
+        _tool_error("UPLOAD_INVALID", "Upload the age-proof document again before submitting.")
+    if confirmation.action != "accept" or not confirmation.data or confirmation.data.confirm is not True:
+        _tool_error("CONFIRMATION_REQUIRED", "The applicant did not confirm. No application was submitted.")
+    if (draft["expires"] <= time.time() or _DRAFTS.get(draft_key) is not draft
+            or upload["expires"] <= time.time()
+            or _UPLOADS.get(_reference_key(draft["upload_ref"])) is not upload):
+        _tool_error("CONFIRMATION_EXPIRED", "The confirmation or upload expired while waiting. Prepare the application again.")
+    errors, cleaned = portal.validate_application(draft["application"], upload["path"])
+    if errors:
+        _tool_error("VALIDATION_FAILED", "The portal's shared validation found fields to correct.", field_errors=errors)
+    conn = portal.get_db()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (mobile,))
+        existing = portal.active_application(cur, mobile)
+        if existing:
+            conn.rollback()
+            _tool_error("DUPLICATE_ACTIVE_APPLICATION", "An active application already exists for this mobile number.", application_no=existing[1], status=existing[2])
+        app_id, app_no = portal.create_application(cur, mobile, cleaned)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+    _DRAFTS.pop(draft_key, None)
+    upload["used"] = True
+    portal.send_sms(mobile, "Sewa Setu: application %s received. Track it at the status portal." % app_no)
+    return {"application_no": app_no, "status": "PENDING",
+            "submitted_at": datetime.now().isoformat(timespec="seconds")}
+
+
+@server.tool()
+def list_my_applications(ctx: Context, page_size: int = 20, cursor: str = "") -> dict[str, Any]:
+    """List this signed-in citizen's applications, without bank or document data."""
+    subject, mobile = _subject(ctx)
+    page_size = max(1, min(int(page_size), 50))
+    try:
+        if cursor:
+            decoded = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode("ascii")
+            offset = int(decoded)
+        else:
+            offset = 0
+        if offset < 0 or offset > 100000:
+            raise ValueError
+    except (ValueError, binascii.Error, UnicodeDecodeError):
+        _tool_error("INVALID_CURSOR", "Refresh the application list and try again.")
+    conn = portal.get_db(); cur = conn.cursor()
+    cur.execute("SELECT application_no, block, status, submitted_at, decided_at FROM applications "
+                "WHERE mobile = %s AND block = ANY(%s) ORDER BY submitted_at DESC LIMIT %s OFFSET %s",
+                (mobile, sorted(ALLOWED_BLOCKS), page_size + 1, offset))
+    rows = cur.fetchall(); cur.close(); conn.close()
+    more = len(rows) > page_size
+    rows = rows[:page_size]
+    return {"applications": [{"application_no": r[0], "block": r[1], "status": r[2],
+                               "submitted_at": r[3].isoformat() if r[3] else None,
+                               "decided_at": r[4].isoformat() if r[4] else None} for r in rows],
+            "next_cursor": base64.urlsafe_b64encode(str(offset + page_size).encode("ascii")).decode("ascii").rstrip("=") if more else None}
+
+
+@server.tool()
+def get_my_application_status(application_no: str, ctx: Context) -> dict[str, Any]:
+    """Check an application only when it belongs to the signed-in citizen."""
+    _, mobile = _subject(ctx)
+    if not re.fullmatch(r"SSP\d{8}", application_no):
+        _tool_error("APPLICATION_NOT_FOUND", "No application with that number was found for this sign-in.")
+    conn = portal.get_db(); cur = conn.cursor()
+    cur.execute("SELECT application_no, applicant_name, village, block, status, submitted_at, decided_at "
+                "FROM applications WHERE application_no = %s AND mobile = %s AND block = ANY(%s)",
+                (application_no, mobile, sorted(ALLOWED_BLOCKS)))
+    row = cur.fetchone()
+    if row:
+        cur.execute("SELECT action, note, at FROM audit_log WHERE application_id = "
+                    "(SELECT id FROM applications WHERE application_no = %s) "
+                    "AND action IN ('APPROVED','REJECTED','DEEMED_APPROVED') ORDER BY at DESC LIMIT 1", (application_no,))
+        decision = cur.fetchone()
+    else:
+        decision = None
+    cur.close(); conn.close()
+    if not row:
+        _tool_error("APPLICATION_NOT_FOUND", "No application with that number was found for this sign-in.")
+    return {"application_no": row[0], "applicant_name": row[1], "village": row[2], "block": row[3],
+            "status": row[4], "submitted_at": row[5].isoformat() if row[5] else None,
+            "decided_at": row[6].isoformat() if row[6] else None,
+            "decision_note": decision[1] if decision else None}
+
+
+@server.tool()
+async def withdraw_my_application(application_no: str, ctx: Context) -> dict[str, Any]:
+    """Withdraw this citizen's pending application after their explicit confirmation."""
+    _, mobile = _subject(ctx)
+    if not re.fullmatch(r"SSP\d{8}", application_no):
+        _tool_error("APPLICATION_NOT_FOUND", "No pending application with that number was found for this sign-in.")
+    conn = portal.get_db(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT id, status FROM applications WHERE application_no = %s AND mobile = %s AND block = ANY(%s)",
+                    (application_no, mobile, sorted(ALLOWED_BLOCKS)))
+        selected = cur.fetchone()
+        if selected:
+            app_id, status = selected
+    finally:
+        cur.close(); conn.close()
+    if not selected:
+        _tool_error("APPLICATION_NOT_FOUND", "No pending application with that number was found for this sign-in.")
+    if status != "PENDING":
+        _tool_error("NOT_PENDING", "Only a pending application can be withdrawn.")
+    try:
+        confirmation = await ctx.elicit(
+            f"Confirm withdrawal of application {application_no}, currently {status}? "
+            "Selecting Confirm withdraws it so a fresh application may be submitted.",
+            ExplicitConfirmation,
+        )
+    except Exception:
+        _tool_error("CONFIRMATION_REQUIRED", "This client cannot show the required confirmation prompt. No change was made.")
+    if confirmation.action != "accept" or not confirmation.data or confirmation.data.confirm is not True:
+        _tool_error("CONFIRMATION_REQUIRED", "The applicant did not confirm. No change was made.")
+    conn = portal.get_db(); cur = conn.cursor()
+    try:
+        withdrawn_no = portal.withdraw_pending_application(cur, app_id, mobile)
+        if not withdrawn_no:
+            conn.rollback()
+            _tool_error("NOT_PENDING", "Only a pending application can be withdrawn.")
+        conn.commit()
+        return {"application_no": withdrawn_no, "status": "WITHDRAWN"}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close(); conn.close()
+
+
+_resource = urlparse(RESOURCE)
+_configured_origins = [value.strip() for value in os.environ.get("MCP_ALLOWED_ORIGINS", "").split(",") if value.strip()]
+_transport_origins = sorted(set(_configured_origins + [
+    f"{_resource.scheme}://{_resource.netloc}",
+    "http://localhost:*", "http://127.0.0.1:*", "http://[::1]:*",
+]))
+_transport_hosts = sorted(set([
+    _resource.netloc, "localhost:*", "127.0.0.1:*", "[::1]:*",
+]))
+app = server.streamable_http_app(
+    stateless_http=True,
+    json_response=True,
+    max_request_body_size=MAX_UPLOAD + 256 * 1024,
+    transport_security=TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=_transport_hosts,
+        allowed_origins=_transport_origins,
+    ),
+)
+app.router.routes.append(Route("/upload", _upload, methods=["POST"]))

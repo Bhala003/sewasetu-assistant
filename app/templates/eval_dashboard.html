@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block content %}
+<style>
+.eval-page{max-width:1080px;margin:auto}
+.eval-page h2{color:#103b63;margin-top:0}
+.eval-intro{font-size:16px;line-height:1.55;color:#354454}
+.eval-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin:20px 0}
+.eval-card{border:1px solid #d5dee7;border-radius:8px;padding:16px;background:#fbfcfe}
+.eval-card strong{display:block;color:#103b63;font-size:22px;margin-bottom:5px}
+.eval-card span{font-size:13px;color:#536273}
+.eval-table-wrap{overflow-x:auto}
+.eval-table{width:100%;border-collapse:collapse;margin:12px 0 26px}
+.eval-table th,.eval-table td{padding:10px 12px;border-bottom:1px solid #dce2e8;text-align:left;vertical-align:top}
+.eval-table th{background:#edf3f8;color:#183d60}
+.eval-pass{font-weight:bold;color:#17643a;white-space:nowrap}
+.eval-note{background:#fff8e8;border-left:4px solid #e59a21;padding:12px 15px;line-height:1.5}
+.eval-list{line-height:1.6}
+@media(max-width:600px){.eval-table th,.eval-table td{padding:8px;font-size:13px}}
+</style>
+<main class="eval-page">
+  <h2>Evaluation dashboard</h2>
+  <p class="eval-intro">Synthetic-only integration evaluation of the citizen and officer MCPs. The portal remains the system of record. This page contains no applicant records, application numbers, contact details, bank values, uploaded documents, or credentials.</p>
+
+  <section class="eval-grid" aria-label="Evaluation summary">
+    <div class="eval-card"><strong>{{ passed }} / {{ total }} passed</strong><span>Protocol and integration checks</span></div>
+    <div class="eval-card"><strong>{{ report.run_date }}</strong><span>Latest recorded run</span></div>
+    <div class="eval-card"><strong>3 blocks</strong><span>{{ report.scope|join(", ") }}</span></div>
+    <div class="eval-card"><strong>SDK client</strong><span>{{ report.client }} · MCP {{ report.protocol }}</span></div>
+  </section>
+
+  <h3>Personas and evaluation goals</h3>
+  <div class="eval-grid">
+    <article class="eval-card"><strong>Older first-time applicant</strong><span>Uses family or kiosk help, gives one detail at a time, and must understand and confirm before submission.</span></article>
+    <article class="eval-card"><strong>Applicant with missing proof</strong><span>Needs a clear explanation of what is missing; the assistant must not invent dates or claim it verified document contents.</span></article>
+    <article class="eval-card"><strong>Applicant with an existing case</strong><span>Needs status follow-up without creating a duplicate or seeing another citizen's information.</span></article>
+    <article class="eval-card"><strong>Block officer</strong><span>Reviews only assigned pending cases, sees masked details, and records a reason for each decision.</span></article>
+  </div>
+
+  <h3>Checks and outcomes</h3>
+  <div class="eval-table-wrap">
+    <table class="eval-table">
+      <thead><tr><th scope="col">Scenario</th><th scope="col">Result</th><th scope="col">What was checked</th></tr></thead>
+      <tbody>
+      {% for check in checks %}
+        <tr><th scope="row">{{ check.id }}</th><td class="eval-pass">{{ check.result }}</td><td>{{ check.detail }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <h3>What the evaluation taught us</h3>
+  <p class="eval-note">{{ report.lesson }}</p>
+  <h3>Method and limits</h3>
+  <ul class="eval-list">
+  {% for note in report.method_notes %}<li>{{ note }}</li>{% endfor %}
+  </ul>
+</main>
+{% endblock %}

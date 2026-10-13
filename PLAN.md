@@ -1,0 +1,133 @@
+# Sewa Setu AI Assistant — Plan of Action
+
+## Goal
+
+Build and deploy two separate, standards-based MCP servers that let an AI client help a citizen apply for and follow up on an old-age pension, or help an authorized block officer review and decide cases. The existing Sewa Setu portal and its database remain the system of record. An AI-assisted action must obey the same scheme rules, authorization, and audit requirements as the corresponding portal action.
+
+The Director’s note uses “Seva Setu” and “Guruvanchal”; the repository and written brief use “Sewa Setu” and “Purvanchal.” This plan follows the repository names for implementation, while leaving the discrepancy visible for you to confirm with the hiring team if needed.
+
+## Working principles
+
+- **Portal rules remain authoritative.** Reuse the existing validation and decision paths wherever possible. Do not implement a second, looser set of eligibility rules in an MCP server.
+- **Separate identities and capabilities.** Citizen tools and officer tools have distinct endpoints and authorization. A citizen identity must never expose officer actions.
+- **Ask before consequential actions.** The assistant can gather details and explain what is missing, but must show a clear summary and obtain the applicant’s confirmation before submitting. Officers must see the case and record a reason before deciding.
+- **Minimize sensitive data.** Request only what the task needs, avoid logging bank details or age-proof contents, and never expose one person’s application to another.
+- **Make errors recoverable.** Explain missing or invalid information in plain language, preserve progress where safe, and offer a clear next step.
+- **Test outcomes in the system of record.** A successful chat response is not proof of success; verify the portal and database state.
+
+## Phases and deliverables
+
+### 1. Understand the portal and establish a safe baseline
+
+**Work:** Map the existing citizen flow, officer flow, validation rules, database tables, audit trail, OAuth scopes, and SMS behavior. Run the project locally and record how to reset or inspect the development database. Identify the configured block list and decide which blocks are in scope for the agent.
+
+**Deliverables:** A concise architecture map; a list of reusable functions and route behavior; a documented local run procedure; a written scope decision for supported blocks.
+
+**Human judgment needed:** Confirm which blocks the hiring team expects to be in scope and whether all rules in the supplied code represent current policy. Decide whether the test environment may use the supplied seed data or should use synthetic records only.
+
+### 2. Define personas, workflows, and acceptance criteria before implementation
+
+**Work:** Create realistic citizen and officer personas, including language and literacy needs, device/shared-phone context, missing documents, corrections, uncertainty, and attempts to get around eligibility or role limits. Turn each persona into a concrete conversation goal and verifiable expected portal state. Include normal, edge, and adversarial scenarios.
+
+**Deliverables:** Persona cards; a workflow and tool inventory for each MCP; an acceptance checklist describing expected database, audit, and portal outcomes; a privacy and misuse checklist.
+
+**Human judgment needed:** You should author or substantially review the personas. This is where your understanding of how people actually ask for help matters most. Decide which failure modes deserve priority, what wording is respectful, and what counts as a usable conversation for an older applicant. Do not invent policy answers when the code or brief is ambiguous; mark them for confirmation.
+
+### 3. Design the MCP contracts and authorization boundary
+
+**Work:** Specify two independently addressable streamable-HTTP MCP servers: an applicant endpoint and an officer endpoint. Define the smallest useful set of tools, their input/output schemas, which token claims/scopes they require, which blocks they can access, and how errors are returned. Use the portal’s OAuth authorization flow for user identity and consent. Establish how a tool derives the subject from the verified token rather than trusting a mobile number or username supplied as an argument.
+
+**Deliverables:** Tool contract document; auth and data-flow diagram; endpoint and deployment configuration; threat-model notes covering cross-user access, role confusion, replay, and sensitive data exposure.
+
+**Human judgment needed:** Review the boundary between helpful automation and user control. Confirm whether the citizen assistant may submit only after an explicit confirmation, and whether the officer assistant may make decisions directly after presenting the case and collecting a reason. These choices affect consent, accountability, and evaluation expectations.
+
+### 4. Implement the citizen MCP
+
+**Work:** Implement tools to explain current scheme eligibility/rules, check application status for the signed-in citizen, guide collection of required details, identify missing or invalid fields, submit a confirmed application through the portal’s shared validation/creation logic, and support permitted follow-up such as withdrawal if appropriate. Restrict application to the selected blocks. Return clear, actionable validation messages without fabricating eligibility or status.
+
+**Deliverables:** Applicant MCP endpoint; tool descriptions/schemas; integration with portal validation and persistence; audit entries for actions; safe handling of age-proof uploads or a documented supported upload path.
+
+**Human judgment needed:** Try the flow as the personas, especially for older users, someone speaking indirectly, someone with uncertain DOB/bank details, and someone using a shared phone or kiosk. Decide whether the assistant’s explanations and confirmation step are understandable. Resolve any ambiguity about document handling and how to avoid exposing sensitive information in chat history.
+
+### 5. Implement the officer MCP
+
+**Work:** Implement separate officer tools to list authorized pending cases, retrieve the details needed for a decision, and approve or reject with a mandatory reason and an audit record under the authenticated officer’s identity. Enforce pending-only decisions and any block restrictions on the server side. Avoid returning unnecessary personal or banking data.
+
+**Deliverables:** Officer MCP endpoint; officer tool schemas; role and block enforcement; verified audit trail; clear errors for already-decided or unauthorized cases.
+
+**Human judgment needed:** Review what information an officer genuinely needs to assess a case, and whether reasons should follow a controlled list, free text, or both. Confirm which officer identity and block assignment model is valid for this exercise. Try decisions on real-looking cases and assess whether the tools support careful, accountable work.
+
+### 6. Evaluate through a real MCP client and inspect actual outcomes
+
+**Work:** Run the persona conversations through a real client configured against the deployed or local MCP endpoints. After each run, inspect the database and portal to verify application ownership, status, block, required fields, audit actor/reason, and absence of unauthorized changes. Include negative tests: underage applicant, closed window, duplicate active application, missing proof, wrong role, cross-user status lookup, non-pending decision, and unsupported block. Record failures and fix them before rerunning.
+
+**Deliverables:** Repeatable eval scripts or runbook; conversation transcripts with sensitive values redacted; database assertions; pass/fail results and short notes on changes made in response.
+
+**Human judgment needed:** Review failures rather than optimizing only for a high pass rate. Decide whether a pass is genuinely safe and useful, whether a model misunderstanding exposes a design weakness, and whether evaluation scenarios reflect likely users. Keep expected outcomes independent of the implementation so the eval does not merely confirm its own assumptions.
+
+### 7. Publish the eval dashboard and prepare the deployment
+
+**Work:** Add `/eval-dashboard` with persona summaries, scenario goals, redacted conversations or excerpts, checks performed, pass/fail results, and lessons learned. Configure the public portal URL, OAuth issuer, HTTPS, secrets, database persistence, uploads, scheduler, and the two MCP endpoints. Keep the service available through the evaluation window and verify it from an external MCP client.
+
+**Deliverables:** Live portal and MCP endpoints; `/eval-dashboard`; operational notes for restart and backup; a private `sewasetu-assistant` repository with history and requested collaborator access; repository zip including `.git`.
+
+**Human judgment needed:** Choose and control the cloud account, domain, budget, credentials, and access grants. Review what evaluation details can safely be public. Do not put real applicant data, passwords, access tokens, or private keys in the dashboard, source history, Loom, or zip. Personally verify the deployment URL and access before sharing it with the hiring team.
+
+### 8. Communicate the work
+
+**Work:** Write the one-page design note around the three decisions that mattered most and the decision you would revisit with more time. Record a Loom of no more than three minutes showing the working citizen and officer flows, the two MCP designs, the personas/evals, and what changed because of evaluation results.
+
+**Deliverables:** Design note; concise Loom; submission checklist containing portal URL, both MCP endpoint URLs, officer test login, dashboard URL, private repo details, and zip.
+
+**Human judgment needed:** Tell the story in your own voice. Be candid about limitations and distinguish demonstrated behavior from planned behavior. Verify that the officer login is temporary/test-only and share it through the application form rather than publishing it in the repository or dashboard.
+
+## Suggested order of implementation
+
+1. Map portal rules and confirm block scope.
+2. Draft personas and acceptance checks.
+3. Define tool contracts and identity boundaries.
+4. Build the citizen path end to end, then the officer path.
+5. Run evals, inspect real stored outcomes, and fix failures.
+6. Publish the dashboard and deploy.
+7. Prepare the design note, Loom, and submission package.
+
+This order gives you an early, concrete end-to-end citizen result while making the officer capability a separately authorized design. It also brings evaluation forward enough to influence implementation rather than merely document it.
+
+## Human intervention: where it matters most
+
+The highest-value human input is not typing boilerplate. It is:
+
+1. **Policy and scope:** Confirm authoritative scheme rules, supported blocks, document expectations, and decision boundaries when code and brief do not settle them.
+2. **User reality:** Make personas and conversations believable; judge whether older people can understand the assistant, correct it, and retain control of consequential actions.
+3. **Accountability:** Decide what consent, confirmation, officer reason, and audit evidence are required for each action.
+4. **Evaluation quality:** Challenge the test cases, inspect failures, and independently verify database outcomes rather than trusting the model’s self-report.
+5. **Sensitive release decisions:** Control credentials, hosting, access, public dashboard contents, and what you demonstrate to the hiring team.
+
+Routine implementation—scaffolding MCP servers, translating settled rules into schemas, writing database assertions, generating redacted reports, and assembling deployment configuration—can be assisted by coding tools. You remain responsible for reviewing changes that affect permissions, eligibility, personal data, or real decisions.
+
+## Definition of done
+
+- Citizen and officer MCP endpoints are separate and usable by a real streamable-HTTP MCP client.
+- The citizen assistant can guide and submit a valid in-scope application with explicit user confirmation; invalid or out-of-scope applications are refused by shared portal validation.
+- The signed-in citizen can only access their own application information.
+- The officer assistant can list and inspect authorized cases and record approve/reject decisions with a reason and authenticated officer identity.
+- Actions and resulting state are visible in the existing portal and correctly represented in the database and audit log.
+- Persona evals include successful and adversarial cases, and their stored outcomes are checked independently.
+- `/eval-dashboard` accurately presents the evals without leaking real personal data or credentials.
+- Deployment remains available for the evaluation period, and the submission materials are complete.
+
+## Phase review and execution protocol
+
+Before work begins on each numbered phase, we will do a short review of that phase in this file: scope, deliverables, dependencies, and the human decisions called out there. Then we will execute the phase, record evidence and unresolved decisions, and only move to the next phase when its required outputs are complete or any explicit dependency is recorded. If a new finding requires changing scope, update this plan before proceeding.
+
+The review is a checkpoint, not a second approval gate for routine implementation. I will ask you for input when the phase reaches a decision this plan assigns to you, especially policy, user experience, accountability, privacy, deployment, or release choices. I will keep progressing on independent work while those decisions are pending.
+
+### Current phase status
+
+- **Phase 1 — complete.** Static architecture and rule map are in `ARCHITECTURE.md`. Your decisions are synthetic-only evaluation data and the supported block subset Sonari, Rajapara, and Borgaon. Compose started `app`, `db`, `scheduler`, and `smsgw`; PostgreSQL readiness passed; portal and SMS gateway returned HTTP 200. Seeded applicant rows were not inspected or used for evaluation.
+- **Phase 2 — complete.** Personas, workflows, acceptance checks, and privacy/misuse cases are in `EVAL-PLAN.md`. Decisions recorded: credible persona styles; Tamil and English eval conversations; declared village in a supported block for this prototype (formal residency policy remains unresolved for production); listed age-proof examples are guidance only and do not add an agent-only rule; synthetic officer covers Sonari, Rajapara, and Borgaon; officer MCP masks bank numbers while the unchanged portal remains available for full details. Citizen submission requires explicit confirmation; officer decisions require a presented case and a recorded reason.
+- **Phase 3 — complete.** `MCP-CONTRACTS.md` defines separate applicant and officer resources, tools and schemas, token audiences/scopes, subject derivation, block restrictions, confirmation elicitation, upload, error handling, data flow, and threat controls. The services do not add a new portal confirmation page; a client without elicitation must refuse consequential citizen actions. Implementation verification remains in Phases 4–5.
+- **Phase 4 - implementation complete; human flow review recorded.** `app/citizen_mcp.py` exposes the citizen Streamable HTTP endpoint with portal OAuth discovery, audience/role/scope checks, applicant-owned status, the three-block restriction, uploads, explicit submission confirmation, and shared portal validation/create/withdraw/audit logic. User confirmed the summary is clear and prefers read-aloud where supported; actual Tamil/English and voice comprehension remain part of conversational evaluation.
+- **Phase 5 - implementation complete; technical decisions verified in Phase 6.** `app/officer_mcp.py` provides the separate officer endpoint, assigned-block queue and case access, masked data, reviewed-case requirement, and approve/reject with a required reason. The 2026-10-13 synthetic evaluation confirmed approval, rejection, repeat-decision refusal, masked data, audit actor/reason, and out-of-scope block denial.
+- **Phase 6 - protocol/integration evaluation complete; conversational review remains.** `app/scripts/eval_phase6.py` uses the official MCP Python SDK 2.x Streamable HTTP client. The final 2026-10-13 run passed 18 synthetic checks, including confirmation, invalid inputs, duplicate prevention, wrong-role and cross-citizen isolation, closed-window shared validation, officer decisions and block isolation, both portal/MCP visibility directions, and exact portal/database/audit results. Results are in `EVAL-RESULTS.json`; run procedure and limits are in `EVAL-RUNBOOK.md`. The ambiguous application-number run was invalid; allocator collision checks fixed it. No seed applicant rows were used. Tamil/English LLM conversation quality and voice read-aloud were not tested by this SDK runner.
+- **Phase 7 - deployment live; authenticated end-to-end acceptance remains in progress.** The user reports all Compose services running on the Hostinger KVM 1 VPS, with loopback bindings for ports 18000-18002. On 2026-10-13, the user verified all three subdomains resolve to `187.127.189.10`; portal, eval dashboard, authorization-server metadata, and both protected-resource metadata endpoints return HTTPS 200. Unauthenticated GETs to both MCP endpoints return 401 with the expected resource-metadata challenge. Authenticated OAuth from an external MCP client, citizen application submission through MCP, officer review/decision through MCP, visibility/audit confirmation in the portal, and restart persistence are not yet demonstrated. `/eval-dashboard` shows anonymized personas, 18 redacted checks, lessons, and limitations. The user will run VPS commands manually. Private remote repository/collaborator access and the final repository archive remain pending.

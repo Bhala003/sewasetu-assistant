@@ -1,0 +1,15 @@
+# Use when a web server already owns public ports 80/443 on this VPS.
+# The host web server can proxy the three moclo.in subdomains to these
+# loopback-only ports. Do not start the bundled Caddy service with this overlay.
+services:
+  app:
+    ports:
+      - "127.0.0.1:18000:8000"
+
+  mcp-citizen:
+    ports:
+      - "127.0.0.1:18001:8001"
+
+  mcp-officer:
+    ports:
+      - "127.0.0.1:18002:8002"

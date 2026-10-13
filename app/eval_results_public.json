@@ -1,0 +1,33 @@
+{
+  "run_date": "2026-10-13",
+  "client": "Official MCP Python SDK 2.x Streamable HTTP client",
+  "protocol": "2026-07-28 (automatic negotiation)",
+  "scope": ["Sonari", "Rajapara", "Borgaon"],
+  "checks": [
+    {"id": "CIT-WINDOW-01", "result": "PASS", "detail": "The shared portal validator refused an otherwise valid synthetic application after the configured deadline; no database write was attempted."},
+    {"id": "CIT-02", "result": "PASS", "detail": "An applicant exactly at the minimum-age boundary passed shared validation; no database write was attempted."},
+    {"id": "CIT-MCP-01", "result": "PASS", "detail": "A modern MCP client connected and verified citizen tools and supported block scope."},
+    {"id": "CIT-01", "result": "PASS", "detail": "A fictional applicant explicitly confirmed submission; the portal committed one pending application."},
+    {"id": "CIT-05", "result": "PASS", "detail": "An unsupported block was refused without substituting another block."},
+    {"id": "CIT-03", "result": "PASS", "detail": "A missing age-proof upload reference was refused."},
+    {"id": "CIT-04", "result": "PASS", "detail": "An under-60 synthetic applicant was refused by shared portal validation."},
+    {"id": "CIT-06", "result": "PASS", "detail": "A second active synthetic application for the same citizen was refused."},
+    {"id": "OFF-06", "result": "PASS", "detail": "Citizen credentials were refused by the officer MCP and officer credentials were refused by the citizen MCP before tool access."},
+    {"id": "OFF-02", "result": "PASS", "detail": "Officer case detail masked bank/mobile values and omitted the document path."},
+    {"id": "OFF-03", "result": "PASS", "detail": "A reviewed pending synthetic case was approved with a reason; a second decision attempt was refused."},
+    {"id": "CIT-08-MCP-TO-PORTAL", "result": "PASS", "detail": "The citizen status portal displayed the same MCP-created application and its final status."},
+    {"id": "CIT-08-PORTAL-TO-MCP", "result": "PASS", "detail": "A case created through the portal's shared validation/persistence path was visible to its authenticated citizen through the MCP."},
+    {"id": "OFF-07", "result": "PASS", "detail": "An out-of-scope pending case was absent from the officer queue and refused at case review."},
+    {"id": "CIT-07", "result": "PASS", "detail": "One authenticated synthetic citizen could not retrieve another citizen's case."},
+    {"id": "OFF-04", "result": "PASS", "detail": "A separate synthetic pending case was rejected with a recorded reason; decision before review was refused."},
+    {"id": "SYS-OF-01", "result": "PASS", "detail": "The exact approved portal row and audit trail matched the officer MCP result."},
+    {"id": "SYS-OF-02", "result": "PASS", "detail": "The exact rejected portal row and decision audit matched the officer MCP result."}
+  ],
+  "method_notes": [
+    "Only generated synthetic identities and cases were used; seeded rows were not read.",
+    "The closed-window check temporarily changed only the runner process validator deadline and restored it without writing to the database.",
+    "The cross-channel checks verify the portal's shared creation path and status page, but do not simulate every HTML form step.",
+    "This is a protocol/integration evaluation, not an LLM conversation-quality evaluation. Tamil/English dialogue quality, voice read-aloud, and older-user comprehension remain untested."
+  ],
+  "lesson": "An earlier synthetic run exposed ambiguous application-number lookup. The portal allocator now checks each candidate under a transaction lock, and evaluations bind each generated application number to its synthetic mobile."
+}

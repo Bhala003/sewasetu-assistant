@@ -1,0 +1,57 @@
+# HTTP vhosts for Nginx already running on the VPS. Install as a new site file;
+# do not replace the ecommerce site's existing Nginx configuration.
+# After DNS is pointed and this is enabled, Certbot can add TLS for these hosts.
+
+server {
+	listen 80;
+	server_name pension.moclo.in;
+
+	location / {
+		proxy_pass http://127.0.0.1:18000;
+		proxy_http_version 1.1;
+		proxy_set_header Host $host;
+		proxy_set_header X-Real-IP $remote_addr;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
+	}
+}
+
+server {
+	listen 80;
+	server_name citizen-mcp.moclo.in;
+
+	location / {
+		proxy_pass http://127.0.0.1:18001;
+		proxy_http_version 1.1;
+		proxy_buffering off;
+		proxy_request_buffering off;
+		proxy_cache off;
+		proxy_read_timeout 3600s;
+		proxy_send_timeout 3600s;
+		proxy_set_header Host $host;
+		proxy_set_header X-Real-IP $remote_addr;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
+		proxy_set_header Connection "";
+	}
+}
+
+server {
+	listen 80;
+	server_name officer-mcp.moclo.in;
+
+	location / {
+		proxy_pass http://127.0.0.1:18002;
+		proxy_http_version 1.1;
+		proxy_buffering off;
+		proxy_request_buffering off;
+		proxy_cache off;
+		proxy_read_timeout 3600s;
+		proxy_send_timeout 3600s;
+		proxy_set_header Host $host;
+		proxy_set_header X-Real-IP $remote_addr;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
+		proxy_set_header Connection "";
+	}
+}
