@@ -10,11 +10,11 @@ untouched:
 - Officer MCP: `https://officer-mcp.moclo.in/mcp`
 - Evaluation page: `https://pension.moclo.in/eval-dashboard`
 
-These hostnames are proposed only; they are not live until DNS and TLS are
-configured and verified. VPS inspection confirmed Nginx already owns ports 80
-and 443, so this deployment uses the existing Nginx host proxy and loopback-only
-container ports. Do not start bundled Caddy or stop/replace the store's web
-server.
+These endpoints were deployed and externally checked on 2026-10-13: the portal,
+dashboard, OAuth discovery, and both protected-resource metadata URLs returned
+HTTPS 200, and unauthenticated MCP requests returned the expected 401 challenge.
+The VPS's existing Nginx proxies the services to loopback-only container ports.
+Do not start bundled Caddy or stop/replace the store's web server.
 
 `docker-compose.host-proxy.yml` publishes the portal and MCP containers only
 on loopback ports 18000â€“18002. Start the named app services without the `caddy`
@@ -26,20 +26,20 @@ hosts; it does not replace the store's existing site file. It needs to be
 installed after the subdomain DNS records exist and after the app containers
 are listening on loopback ports, then validated before requesting TLS.
 
-These are templates, not live addresses. Do not submit them until DNS points to
-the deployed server and each endpoint has been checked externally.
+The live addresses are listed at the top of this document. Recheck them after
+any DNS, proxy, OAuth, or application deployment change.
 
 ## Human-controlled prerequisites
 
-1. The VPS check reported 3.8 GiB memory, 3.2 GiB available, 44 GiB free disk,
-   Ubuntu 24.04.4, and no Docker installation. Nginx is listening on 80/443.
+1. For a new host, confirm its operating system, capacity, and public listeners.
    Install Docker Engine and Compose with
    `bash deploy/install-docker-ubuntu24.sh`. The script checks for conflicting
    packages and stops without removing them.
 2. Keep the current apex/`www` DNS records and Nginx site files intact. The
    ecommerce site's root domain currently resolves to this VPS IP.
-3. Add DNS A records `pension`, `citizen-mcp`, and `officer-mcp`, each pointing
-   to `187.127.189.10`. Do not change the apex or `www` records.
+3. Configure DNS A records `pension`, `citizen-mcp`, and `officer-mcp` to the
+   selected VPS IP. The current deployment resolves all three to
+   `187.127.189.10`; do not change the apex or `www` records.
 4. Copy `deploy/.env.production.example` to `.env.production` in the workspace
    root. Replace every example host and secret. Generate three independent
    random values for `POSTGRES_PASSWORD`, `ADMIN_PASSWORD`, and `SECRET_KEY`.
