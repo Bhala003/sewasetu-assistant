@@ -72,6 +72,8 @@ from the verified subject claim.
 | Tool | Input | Result and invariants |
 |---|---|---|
 | `get_scheme_information` | No personal identifiers | Returns scheme rules sourced from portal configuration and the documented prototype assumptions. Clearly labels the unresolved formal residency rule and current document-content verification limit. |
+| `create_age_proof_upload_link` | No personal identifiers | Returns a short-lived, one-use browser upload link and opaque ticket bound to the authenticated citizen. The ticket appears only in the URL fragment; the upload form submits it in the request body. |
+| `check_age_proof_upload` | Opaque upload ticket | Returns pending until the upload is complete; then returns the subject-bound upload reference needed by `prepare_application`. Never returns uploaded bytes or a filesystem path. |
 | `prepare_application` | Required form fields and an uploaded-document reference | Checks the selected block against the MCP allowlist, then calls the portal's `validate_application()` with the same data and document path. Returns field errors and, if valid, a short-lived opaque confirmation ID plus a human-readable summary. Creates no application or submit audit event. The confirmation is bound to the verified subject and exact data. |
 | `submit_application` | One-time confirmation ID | A protocol-version-independent MCP elicitation asks the applicant to confirm the exact prepared summary. A voice-capable client should read each field aloud before asking; inability to provide audio never counts as consent. If the client cannot elicit a response, or the person declines, no application is created. On acceptance, verifies the confirmation belongs to the token subject and has not expired or been used, reruns shared validation, checks `active_application()`, then calls `create_application()` and commits the application and `SUBMIT` audit event atomically. Returns the actual application number and status. |
 | `list_my_applications` | Optional status filter and bounded pagination | Queries only records belonging to the mobile derived from the verified subject. Returns application number, block, status, and dates; omits bank data and document bytes. |
@@ -81,14 +83,18 @@ from the verified subject claim.
 ### Age-proof upload path
 
 MCP tool arguments are not used to place document bytes in model-visible
-conversation history. The applicant service exposes a companion HTTPS multipart
-upload route, separate from the MCP JSON-RPC endpoint. It requires the same
-citizen token, checks the portal's current file extension and 5 MB limit, stores
-the file in the configured uploads volume, and returns an opaque upload
-reference bound to the authenticated subject with a short expiry. The reference
-is passed to `prepare_application`; it never returns file contents or a
-filesystem path. The implementation must reject path traversal and unsafe
-filenames and must not log file bytes or sensitive document numbers.
+conversation history. The applicant service exposes companion HTTPS multipart
+route `POST /upload` for MCP clients that can make authenticated HTTP uploads.
+For clients that cannot, `create_age_proof_upload_link` returns a one-use
+browser upload link and the user uploads the file directly to the citizen MCP
+host. The ticket is bound to the verified citizen, appears only in the URL
+fragment, and is submitted in the form body. The assistant calls
+`check_age_proof_upload` to retrieve the opaque reference after upload. Both
+paths apply the portal's current extension and 5 MB size checks, store files in
+the configured uploads volume, and never return file bytes or filesystem paths.
+Upload links, upload references, and drafts expire after 15 minutes. Uploaded
+files are stored under random server-generated names; filenames and document
+contents are not logged.
 
 ## Tool argument schemas
 
@@ -104,6 +110,17 @@ confirmation summary.
     "type": "object",
     "additionalProperties": false,
     "properties": {}
+  },
+  "create_age_proof_upload_link": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  },
+  "check_age_proof_upload": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["ticket_id"],
+    "properties": {"ticket_id": {"type": "string", "minLength": 16, "maxLength": 256}}
   },
   "prepare_application": {
     "type": "object",
@@ -190,7 +207,7 @@ confirmation summary.
 `prepare_application` creates an opaque, short-lived confirmation record only
 after shared validation succeeds. It is bound to the verified citizen subject,
 canonical submitted data, and upload reference. It creates no application row.
-The record expires after five minutes and is consumed once by
+The record expires after 15 minutes and is consumed once by
 `submit_application`. A failed submit leaves no application or `SUBMIT` audit
 event. Confirmation/upload records are keyed by hashes of random references,
 subject-bound, TTL-limited, and removed after expiry or consumption; they are

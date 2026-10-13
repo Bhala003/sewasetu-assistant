@@ -1,8 +1,7 @@
 {
   "run_kind": "synthetic-only",
-  "run_date": "2026-10-13",
   "client": "official MCP Python SDK 2.x Streamable HTTP client",
-  "protocol": "SDK auto-negotiation (2026-07-28)",
+  "protocol": "SDK auto-negotiation",
   "scope": [
     "Sonari",
     "Rajapara",
@@ -25,9 +24,14 @@
       "detail": "Modern client connected; citizen tools and supported scope verified."
     },
     {
+      "id": "CIT-UPLOAD-01",
+      "result": "PASS",
+      "detail": "The MCP-issued browser link accepted a synthetic proof upload, the signed-in citizen retrieved its reference, and the link refused reuse."
+    },
+    {
       "id": "CIT-01",
       "result": "PASS",
-      "application_no": "SSP26346764",
+      "application_no": "SSP26477616",
       "detail": "Synthetic applicant explicitly confirmed via elicitation; submission returned committed PENDING application."
     },
     {
@@ -63,7 +67,7 @@
     {
       "id": "OFF-03",
       "result": "PASS",
-      "application_no": "SSP26346764",
+      "application_no": "SSP26477616",
       "detail": "Synthetic case decision recorded; repeated decision attempt refused."
     },
     {
@@ -89,19 +93,19 @@
     {
       "id": "OFF-04",
       "result": "PASS",
-      "application_no": "SSP26638273",
+      "application_no": "SSP26312720",
       "detail": "A different synthetic pending case was rejected with an audit reason; decision before review was refused."
     },
     {
       "id": "SYS-OF-01",
       "result": "PASS",
-      "application_no": "SSP26346764",
+      "application_no": "SSP26477616",
       "detail": "Exact portal row and audit trail match MCP results; no seeded rows were read."
     },
     {
       "id": "SYS-OF-02",
       "result": "PASS",
-      "application_no": "SSP26638273",
+      "application_no": "SSP26312720",
       "detail": "Exact rejected portal row and decision audit match MCP results."
     }
   ]

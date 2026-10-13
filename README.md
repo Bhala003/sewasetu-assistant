@@ -21,7 +21,8 @@ is for local demos only and must never be used on a public server.
   portal sign-in and supports Sonari, Rajapara, and Borgaon). Its protected
   resource metadata is at
   http://localhost:8001/.well-known/oauth-protected-resource/mcp. Age-proof
-  uploads use the authenticated companion route `POST /upload` on port 8001.
+  uploads use authenticated `POST /upload`, or a short-lived browser upload
+  link for clients that cannot send multipart HTTP requests directly.
 - Officer MCP: http://localhost:8002/mcp (OAuth protected; assigned to
   Sonari, Rajapara, and Borgaon). Its protected resource metadata is at
   http://localhost:8002/.well-known/oauth-protected-resource/mcp.

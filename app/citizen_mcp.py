@@ -24,7 +24,7 @@ from mcp.server.mcpserver import Context, Elicit, ElicitationResult, Resolve
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import HTMLResponse, JSONResponse
 from starlette.routing import Route
 from mcp.server.transport_security import TransportSecuritySettings
 
@@ -36,7 +36,8 @@ ISSUER = os.environ.get("PORTAL_OAUTH_ISSUER", "http://localhost:8000").rstrip("
 RESOURCE = os.environ.get("CITIZEN_MCP_PUBLIC_URL", "http://localhost:8001/mcp").rstrip("/")
 ALLOWED_BLOCKS = {"Sonari", "Rajapara", "Borgaon"}
 MAX_UPLOAD = 5 * 1024 * 1024
-TTL_SECONDS = 300
+TTL_SECONDS = 900
+UPLOAD_LINK_TTL_SECONDS = 900
 MAX_PENDING = 500
 UPLOAD_ROOT = Path(portal.UPLOAD_DIR) / "mcp"
 
@@ -77,6 +78,7 @@ token_verifier = PortalTokenVerifier()
 _LOCK = asyncio.Lock()
 _UPLOADS: dict[str, dict[str, Any]] = {}
 _DRAFTS: dict[str, dict[str, Any]] = {}
+_UPLOAD_TICKETS: dict[str, dict[str, Any]] = {}
 
 
 def _reference_key(reference: str) -> str:
@@ -160,6 +162,9 @@ def _prune(now: float | None = None) -> None:
     for ref, item in list(_DRAFTS.items()):
         if item["expires"] <= now:
             _DRAFTS.pop(ref, None)
+    for ref, item in list(_UPLOAD_TICKETS.items()):
+        if item["expires"] <= now:
+            _UPLOAD_TICKETS.pop(ref, None)
 
 
 def _bounded_cache(cache: dict, item: dict) -> None:
@@ -200,11 +205,7 @@ async def _upload(request: Request) -> JSONResponse:
     if len(content) > MAX_UPLOAD:
         return JSONResponse({"error": "The file must be 5 MB or smaller."}, status_code=413)
 
-    UPLOAD_ROOT.mkdir(parents=True, exist_ok=True)
-    filename = secrets.token_hex(20) + suffix
-    path = UPLOAD_ROOT / filename
-    path.write_bytes(content)
-    reference = secrets.token_urlsafe(32)
+    reference, path = _store_upload(content, suffix)
     now = time.time()
     async with _LOCK:
         _prune(now)
@@ -214,6 +215,143 @@ async def _upload(request: Request) -> JSONResponse:
             "expires": now + TTL_SECONDS, "used": False,
         }
     return JSONResponse({"age_proof_upload_ref": reference, "expires_in_seconds": TTL_SECONDS})
+
+
+def _store_upload(content: bytes, suffix: str) -> tuple[str, Path]:
+    UPLOAD_ROOT.mkdir(parents=True, exist_ok=True)
+    path = UPLOAD_ROOT / (secrets.token_hex(20) + suffix)
+    try:
+        path.write_bytes(content)
+    except OSError:
+        path.unlink(missing_ok=True)
+        raise
+    return secrets.token_urlsafe(32), path
+
+
+def _upload_form_html(message: str = "") -> str:
+    message_html = f'<p role="status">{message}</p>' if message else ""
+    return f'''<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Upload age proof — Sewa Setu</title>
+<style>
+body{{font:18px/1.5 system-ui,sans-serif;color:#142536;max-width:42rem;margin:2rem auto;padding:0 1rem}}
+h1{{font-size:1.7rem}}label{{display:block;font-weight:700;margin:1.2rem 0 .5rem}}
+input,button{{font:inherit;padding:.7rem;max-width:100%}}button{{background:#124678;color:white;border:0;border-radius:4px;margin-top:1rem}}
+.note{{background:#f2f6fa;padding:1rem}}#message{{margin-top:1rem}}
+</style>
+<main>
+<h1>Upload age proof</h1>
+<p class="note">Choose a JPG, PNG, or PDF file up to 5 MB. The file is sent securely to Sewa Setu and is not added to this chat.</p>
+{message_html}
+<form id="upload-form" method="post" action="/upload-form" enctype="multipart/form-data">
+<input type="hidden" name="ticket" id="ticket">
+<label for="file">Select age-proof file</label>
+<input id="file" name="file" type="file" accept=".jpg,.jpeg,.png,.pdf" required>
+<br><button type="submit">Upload document</button>
+</form>
+<p id="message" aria-live="polite"></p>
+<script>
+const ticket = location.hash.slice(1);
+history.replaceState(null, "", location.pathname);
+document.getElementById("ticket").value = ticket;
+document.getElementById("upload-form").addEventListener("submit", async (event) => {{
+  event.preventDefault();
+  const status = document.getElementById("message");
+  const button = event.currentTarget.querySelector("button");
+  button.disabled = true;
+  status.textContent = "Uploading…";
+  try {{
+    const response = await fetch("/upload-form", {{method: "POST", body: new FormData(event.currentTarget)}});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.message || "Upload failed. Return to your assistant and request a new upload link.");
+    document.getElementById("upload-form").remove();
+    status.textContent = "Upload complete. Return to your assistant; it will check the upload and continue.";
+  }} catch (error) {{
+    status.textContent = error.message;
+    button.disabled = false;
+  }}
+}});
+</script>
+</main></html>'''
+
+
+def _upload_form_response(html: str, status_code: int = 200) -> HTMLResponse:
+    return HTMLResponse(html, status_code=status_code, headers={
+        "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    })
+
+
+async def _upload_form_page(_request: Request) -> HTMLResponse:
+    return _upload_form_response(_upload_form_html())
+
+
+async def _release_upload_ticket(key: str, item: dict[str, Any]) -> None:
+    async with _LOCK:
+        if _UPLOAD_TICKETS.get(key) is item and not item.get("uploaded"):
+            item["uploading"] = False
+
+
+async def _upload_with_ticket(request: Request) -> JSONResponse:
+    origin = request.headers.get("origin")
+    public_origin = f"{urlparse(RESOURCE).scheme}://{urlparse(RESOURCE).netloc}"
+    if origin and origin.rstrip("/") != public_origin.rstrip("/"):
+        return JSONResponse({"message": "This upload form must be submitted from its Sewa Setu page."}, status_code=403)
+    try:
+        form = await request.form(max_files=1, max_fields=2, max_part_size=MAX_UPLOAD)
+    except Exception:
+        return JSONResponse({"message": "The upload form could not be read. Try again with a JPG, PNG, or PDF up to 5 MB."}, status_code=400)
+    ticket = str(form.get("ticket") or "")
+    key = _reference_key(ticket) if ticket else ""
+    now = time.time()
+    async with _LOCK:
+        _prune(now)
+        item = _UPLOAD_TICKETS.get(key)
+        if not item or item["expires"] <= now:
+            return JSONResponse({"message": "This upload link has expired. Return to your assistant and request a new one."}, status_code=410)
+        if item["uploaded"] or item["uploading"]:
+            return JSONResponse({"message": "This upload link has already been used. Return to your assistant."}, status_code=409)
+        item["uploading"] = True
+
+    upload = form.get("file")
+    if not upload or not getattr(upload, "filename", None):
+        await _release_upload_ticket(key, item)
+        return JSONResponse({"message": "Choose a JPG, PNG, or PDF age-proof file."}, status_code=400)
+    suffix = Path(upload.filename).suffix.lower()
+    if suffix not in {".jpg", ".jpeg", ".png", ".pdf"}:
+        await _release_upload_ticket(key, item)
+        return JSONResponse({"message": "The portal accepts JPG, PNG, or PDF files."}, status_code=400)
+    try:
+        content = await upload.read(MAX_UPLOAD + 1)
+    except Exception:
+        await _release_upload_ticket(key, item)
+        return JSONResponse({"message": "The selected file could not be read. Choose it again and retry."}, status_code=400)
+    if len(content) > MAX_UPLOAD:
+        await _release_upload_ticket(key, item)
+        return JSONResponse({"message": "The file must be 5 MB or smaller."}, status_code=413)
+    if not content:
+        await _release_upload_ticket(key, item)
+        return JSONResponse({"message": "The selected file is empty. Choose another file."}, status_code=400)
+
+    try:
+        reference, path = _store_upload(content, suffix)
+    except OSError:
+        await _release_upload_ticket(key, item)
+        return JSONResponse({"message": "The upload could not be saved. Try again or request a new link."}, status_code=500)
+    async with _LOCK:
+        current = _UPLOAD_TICKETS.get(key)
+        if current is not item or item["expires"] <= time.time():
+            path.unlink(missing_ok=True)
+            return JSONResponse({"message": "This upload link expired. Return to your assistant and request a new one."}, status_code=410)
+        _bounded_cache(_UPLOADS, {"created": now})
+        _UPLOADS[_reference_key(reference)] = {
+            "subject": item["subject"], "path": str(path), "created": now,
+            "expires": now + TTL_SECONDS, "used": False,
+        }
+        item["upload_ref"] = reference
+        item["uploaded"] = True
+        item["uploading"] = False
+    return JSONResponse({"uploaded": True})
 
 
 @server.tool()
@@ -230,6 +368,53 @@ def get_scheme_information() -> dict[str, Any]:
         "residency": "Prototype accepts a declared village in a supported block; formal proof policy is unresolved.",
         "age_proof": "The portal checks that an upload is present and has an accepted file type/size; it does not verify document contents or category.",
     }
+
+
+@server.tool()
+async def create_age_proof_upload_link(ctx: Context) -> dict[str, Any]:
+    """Create a private, one-use browser upload link for this citizen's age-proof file."""
+    subject, _mobile = _subject(ctx)
+    ticket = secrets.token_urlsafe(32)
+    now = time.time()
+    async with _LOCK:
+        _prune(now)
+        _bounded_cache(_UPLOAD_TICKETS, {"created": now})
+        _UPLOAD_TICKETS[_reference_key(ticket)] = {
+            "subject": subject, "created": now,
+            "expires": now + UPLOAD_LINK_TTL_SECONDS,
+            "uploaded": False, "uploading": False, "upload_ref": None,
+        }
+    origin = f"{urlparse(RESOURCE).scheme}://{urlparse(RESOURCE).netloc}"
+    return {
+        "upload_url": f"{origin}/upload-form#{ticket}",
+        "ticket_id": ticket,
+        "expires_in_seconds": UPLOAD_LINK_TTL_SECONDS,
+        "instructions": "Open the link, choose the age-proof file, and upload it. The file is sent directly to Sewa Setu, not placed in this chat. Return here and check the upload before preparing the application.",
+    }
+
+
+@server.tool()
+async def check_age_proof_upload(ticket_id: str, ctx: Context) -> dict[str, Any]:
+    """Check whether the signed-in citizen's browser upload has completed."""
+    subject, _mobile = _subject(ctx)
+    key = _reference_key(ticket_id)
+    now = time.time()
+    async with _LOCK:
+        _prune(now)
+        item = _UPLOAD_TICKETS.get(key)
+        if not item or item["subject"] != subject or item["expires"] <= now:
+            _tool_error("UPLOAD_LINK_INVALID", "This upload link is missing, expired, or belongs to another sign-in. Request a new one.")
+        if not item["uploaded"]:
+            return {"uploaded": False, "message": "The file is not uploaded yet. Ask the applicant to open the upload link and submit the file, then check again."}
+        reference = item.get("upload_ref")
+        upload = _UPLOADS.get(_reference_key(reference or ""))
+        if not upload or upload["subject"] != subject or upload["expires"] <= now or upload.get("used"):
+            _tool_error("UPLOAD_INVALID", "The age-proof upload expired or was already used. Request a new upload link.")
+        return {
+            "uploaded": True,
+            "age_proof_upload_ref": reference,
+            "expires_in_seconds": max(0, int(upload["expires"] - now)),
+        }
 
 
 @server.tool()
@@ -451,4 +636,8 @@ app = server.streamable_http_app(
         allowed_origins=_transport_origins,
     ),
 )
-app.router.routes.append(Route("/upload", _upload, methods=["POST"]))
+app.router.routes.extend([
+    Route("/upload", _upload, methods=["POST"]),
+    Route("/upload-form", _upload_form_page, methods=["GET"]),
+    Route("/upload-form", _upload_with_ticket, methods=["POST"]),
+])

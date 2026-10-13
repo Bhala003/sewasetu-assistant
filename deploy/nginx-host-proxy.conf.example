@@ -19,6 +19,7 @@ server {
 server {
 	listen 80;
 	server_name citizen-mcp.moclo.in;
+	client_max_body_size 6m;
 
 	location / {
 		proxy_pass http://127.0.0.1:18001;

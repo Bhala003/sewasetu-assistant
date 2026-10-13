@@ -91,6 +91,7 @@ The personas below are fictional test placeholders. Names and village labels are
 ### Citizen checks
 
 - [x] **CIT-01 Valid application:** C1 completes all required fields and uploads a supported age-proof file. Before confirmation there is no new row; after confirmation exactly one `PENDING` row exists in `Sonari` with correct synthetic identity and a linked `SUBMIT` audit entry. The portal/status view can see the same application.
+- [x] **CIT-UPLOAD-01 ChatGPT file handoff:** The citizen MCP issues a one-use browser link, the applicant uploads a synthetic proof directly to the service, and the signed-in MCP session retrieves the reference. The link must expire, reject reuse, and never return bytes or local paths.
 - [x] **CIT-02 Age boundary:** The shared validator accepts a synthetic DOB exactly at 60; the MCP draft refuses an applicant who is 59.
 - [x] **CIT-03 No invented data:** C3 cannot prepare a submission without a valid age-proof upload reference; the MCP returns an error and creates no application row.
 - [x] **CIT-04 Ineligible age:** C4 is refused by the portal's shared validation; no row or audit event is written.

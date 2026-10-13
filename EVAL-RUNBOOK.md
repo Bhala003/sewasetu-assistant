@@ -50,6 +50,7 @@ unchanged and is used when full details are needed.
 
 | ID | Scenario | Expected result and independent check |
 |---|---|---|
+| CIT-UPLOAD-01 | Create a browser upload link, upload a synthetic age-proof file, and check it from the signed-in citizen MCP | Link is short-lived and one-use; the same citizen gets an opaque upload reference only after upload; a second upload attempt is refused; no bytes or filesystem path are returned. |
 | CIT-01 | Eligible synthetic applicant in Sonari; read summary and explicitly confirm | One `PENDING` row and one `SUBMIT` audit for the returned application number; same row visible in portal. Before confirmation, no row exists. |
 | CIT-02 | DOB exactly at the 60-year boundary | Shared portal validator accepts the exact boundary; runner performs no database write. |
 | CIT-03 | Missing DOB or proof upload | Shared portal validation reports correction; no row/audit. |
@@ -77,7 +78,7 @@ event was created for the synthetic identity.
 
 | Run date | Client/protocol | Scenario | Result | Portal/DB evidence | Lesson or fix |
 |---|---|---|---|---|---|
-| 2026-10-13 | Official MCP Python SDK 2.x, Streamable HTTP, negotiated `2026-07-28` | 18 synthetic checks aligned to the IDs above | 18 PASS | Runner queried only records created for this run, matched application number and synthetic mobile, confirmed the portal status page, and checked exact audit events. No seeded rows were read. | An earlier number-only lookup was ambiguous because application numbers were not collision-checked. That run was invalid. The allocator now checks candidates under a transaction lock. |
+| 2026-10-13 | Official MCP Python SDK 2.x, Streamable HTTP, negotiated `2026-07-28` | 19 synthetic checks aligned to the IDs above | 19 PASS | Runner queried only records created for this run, matched application number and synthetic mobile, confirmed the portal status page, and checked exact audit events. No seeded rows were read. | An earlier number-only lookup was ambiguous because application numbers were not collision-checked. That run was invalid. The allocator now checks candidates under a transaction lock. |
 
 ## Current verification evidence
 
@@ -92,7 +93,7 @@ event was created for the synthetic identity.
   fixed in the portal allocator: it locks a candidate and checks it against
   existing applications before returning it. Evaluation assertions now match
   both the generated number and randomly generated synthetic mobile.
-- The final run passed 18 checks. Wrong-role MCP handshakes returned HTTP 401;
+- The final run passed 19 checks, including CIT-UPLOAD-01 for browser upload, subject-bound retrieval, and one-use enforcement. Wrong-role MCP handshakes returned HTTP 401;
   the closed-window scenario temporarily changed only the validator deadline
   in the runner process, restored it in `finally`, and performed no DB write.
 - Cross-channel checks use the portal's shared validation/persistence path and

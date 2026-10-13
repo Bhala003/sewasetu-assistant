@@ -312,21 +312,42 @@ async def main() -> None:
         if citizen.protocol_version != "2026-07-28":
             raise AssertionError(f"Expected modern MCP negotiation, got {citizen.protocol_version}")
         tools = await citizen.list_tools()
-        assert {"prepare_application", "submit_application", "get_my_application_status"} <= {
+        assert {"prepare_application", "submit_application", "get_my_application_status",
+                "create_age_proof_upload_link", "check_age_proof_upload"} <= {
             tool.name for tool in tools.tools
         }
         rules = _structured(await citizen.call_tool("get_scheme_information", {}))
         assert set(rules["supported_blocks"]) == {"Sonari", "Rajapara", "Borgaon"}
         report["checks"].append({"id": "CIT-MCP-01", "result": "PASS", "detail": "Modern client connected; citizen tools and supported scope verified."})
 
+        upload_link = _structured(await citizen.call_tool("create_age_proof_upload_link", {}))
+        ticket_id = upload_link["ticket_id"]
+        assert upload_link["upload_url"].endswith("#" + ticket_id)
+        form_page = requests.get("http://mcp-citizen:8001/upload-form", timeout=10)
+        form_page.raise_for_status()
+        assert "Select age-proof file" in form_page.text
+        assert form_page.headers.get("content-security-policy")
+        pending_upload = _structured(await citizen.call_tool(
+            "check_age_proof_upload", {"ticket_id": ticket_id}))
+        assert pending_upload["uploaded"] is False
         uploaded = requests.post(
-            "http://mcp-citizen:8001/upload",
-            headers={"Authorization": f"Bearer {citizen_token}"},
+            "http://mcp-citizen:8001/upload-form",
+            data={"ticket": ticket_id},
             files={"file": ("synthetic-age-proof.pdf", proof, "application/pdf")},
             timeout=10,
         )
         uploaded.raise_for_status()
-        upload_ref = uploaded.json()["age_proof_upload_ref"]
+        assert uploaded.json()["uploaded"] is True
+        upload_ref = _structured(await citizen.call_tool(
+            "check_age_proof_upload", {"ticket_id": ticket_id}))[
+                "age_proof_upload_ref"]
+        duplicate_ticket_upload = requests.post(
+            "http://mcp-citizen:8001/upload-form",
+            data={"ticket": ticket_id},
+            files={"file": ("synthetic-age-proof.pdf", proof, "application/pdf")},
+            timeout=10,
+        )
+        assert duplicate_ticket_upload.status_code == 409
         persona_tag = secrets.token_hex(3).upper()
         application = {
             "applicant_name": f"Synthetic Eval Citizen {persona_tag}",
@@ -351,6 +372,7 @@ async def main() -> None:
         }))
         application_no = submitted["application_no"]
         assert submitted["status"] == "PENDING"
+        report["checks"].append({"id": "CIT-UPLOAD-01", "result": "PASS", "detail": "The MCP-issued browser link accepted a synthetic proof upload, the signed-in citizen retrieved its reference, and the link refused reuse."})
         report["checks"].append({"id": "CIT-01", "result": "PASS", "application_no": application_no, "detail": "Synthetic applicant explicitly confirmed via elicitation; submission returned committed PENDING application."})
 
         # Invalid drafts are rejected before any application row can be created.
