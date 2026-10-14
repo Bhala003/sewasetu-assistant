@@ -130,14 +130,13 @@ The review is a checkpoint, not a second approval gate for routine implementatio
 - **Phase 4 - implementation complete; browser upload adapter evaluated locally and verified on the VPS.** `app/citizen_mcp.py` exposes the citizen Streamable HTTP endpoint with portal OAuth discovery, audience/role/scope checks, applicant-owned status, the three-block restriction, uploads, explicit submission confirmation, and shared portal validation/create/withdraw/audit logic. A one-use, 15-minute upload link lets MCP clients without multipart upload tools send the file directly through a browser page. The citizen MCP also presents a short-lived confirm/decline page that must be explicitly accepted before submission. User confirmed the summary is clear and prefers read-aloud where supported; actual Tamil/English and voice comprehension remain part of conversational evaluation. The new upload route returned HTTPS 200 on the hosted citizen service; authenticated ChatGPT interaction remains to be verified.
 - **Phase 5 - implementation complete; technical decisions verified in Phase 6.** `app/officer_mcp.py` provides the separate officer endpoint, assigned-block queue and case access, masked data, reviewed-case requirement, and approve/reject with a required reason. The 2026-10-13 synthetic evaluation confirmed approval, rejection, repeat-decision refusal, masked data, audit actor/reason, and out-of-scope block denial.
 - **Phase 6 - protocol/integration evaluation passed; conversational review remains.** `app/scripts/eval_phase6.py` uses the official MCP Python SDK 2.x Streamable HTTP client. The 2026-10-14 run passed 20 synthetic checks, including explicit browser confirm/decline, duplicate prevention, invalid inputs, wrong-role and cross-citizen isolation, closed-window shared validation, officer decisions and block isolation, both portal/MCP visibility directions, and exact portal/database/audit results. Results are in `EVAL-RESULTS.json`, the public-safe dashboard summary is in `app/eval_results_public.json`, and run procedure/limits are in `EVAL-RUNBOOK.md`. The first rerun exposed missing browser consent in two evaluator scenarios; the runner was corrected and the complete rerun passed. No seed applicant rows were read. Tamil/English LLM conversation quality and voice read-aloud were not tested by this SDK runner.
-- **Phase 7 - hosted build verified; authenticated end-to-end acceptance and repository handoff remain in progress.** The user reports all Compose services running on the Hostinger KVM 1 VPS, with loopback bindings for ports 18000-18002. The user verified all three subdomains resolve to `187.127.189.10`; portal, eval dashboard, authorization-server metadata, and both protected-resource metadata endpoints return HTTPS 200. A fresh external check confirms the citizen `/upload-form` page returns 200 and the public dashboard includes `CIT-UPLOAD-01`; direct unauthenticated MCP access returns 401 as expected. The current public endpoints and four form values are listed in `SUBMISSION-CHECKLIST.md`. Authenticated OAuth from Claude/ChatGPT, citizen submission, officer review/decision, portal/audit confirmation, and restart persistence on the VPS remain to be demonstrated against the current build. The hosted dashboard was last verified with 19 redacted synthetic checks; the current local dashboard serves the updated 20-check report. The local working copy excludes operational `seed/seed.sql` but has no remote; the existing `sewasetu-assistant.zip` contains a sanitized historical `.git` clone and intended origin but predates current updates. The private GitHub repository and collaborator invitation still require creation and access verification.
+- **Phase 7 - hosted build verified; authenticated end-to-end acceptance and repository handoff remain in progress.** The user reports all Compose services running on the Hostinger KVM 1 VPS, with loopback bindings for ports 18000-18002. The user verified all three subdomains resolve to `187.127.189.10`; portal, eval dashboard, authorization-server metadata, and both protected-resource metadata endpoints return HTTPS 200. A fresh external check confirms the citizen `/upload-form` page returns 200 and the public dashboard includes `CIT-UPLOAD-01`; direct unauthenticated MCP access returns 401 as expected. The current public endpoints and four form values are listed in `SUBMISSION-CHECKLIST.md`. Authenticated OAuth from Claude/ChatGPT, citizen submission, officer review/decision, portal/audit confirmation, and restart persistence on the VPS remain to be demonstrated against the current build. The hosted dashboard was last verified with 19 redacted synthetic checks; the current local dashboard serves the updated 20-check report. The local working copy excludes operational `seed/seed.sql`; commit `e82719b` contains the current reviewed source and `origin` now points to `https://github.com/Bhala003/sewasetu-assistant.git`. Remote availability and push are unverified. The existing `sewasetu-assistant.zip` contains a sanitized historical `.git` clone and predates current updates.
 - **Phase 8 - reviewed; submission materials drafted.** `DESIGN-NOTE.md`, `LOOM-SCRIPT.md`, and `SUBMISSION-CHECKLIST.md` are ready for human review. The Loom recording, ChatGPT citizen/officer walkthrough, private repository creation, and final credential handoff remain incomplete.
 
 ### Phase 7 review — repeatable Git deployment (2026-10-14)
 
-- **Current state:** The VPS is running the ZIP-based Compose deployment at
-  `/root/sewasetu`. The local `main` branch has no Git remote configured, and
-  the private GitHub repository still needs to be created.
+- **Current state at review:** The VPS is running the ZIP-based Compose deployment at
+  `/root/sewasetu`; the local `main` branch had no remote configured.
 - **Plan fit:** Replace recurring ZIP transfers with a private Git source and
   an auditable VPS pull/build/restart procedure, while retaining the running
   `sewasetu` Compose project identity and its named database volume.
@@ -146,10 +145,14 @@ The review is a checkpoint, not a second approval gate for routine implementatio
   Compose, rebuilds app services, and updates the existing named project.
   `DEPLOYMENT.md` documents read-only deploy-key setup, a separate initial Git
   checkout, and the production environment file handoff.
-- **Acceptance still pending:** Create the private repo, review and commit only
-  intended files, push `main`, install the read-only deploy key, then pull and
-  run the script on the VPS. Verify service health and all four public URLs.
-  The script and new hosted build have not yet been run or verified.
+- **Progress since review:** The 2026-10-14 synthetic evaluation passed 20/20.
+  Commit `e82719b` now contains the reviewed implementation and evaluation
+  results, and `origin` is configured for the intended private repo. A remote
+  lookup did not produce a conclusive result; no push was made.
+- **Acceptance still pending:** Verify the private repo is available, push
+  `main`, install the read-only deploy key, then pull and run the update script
+  on the VPS. Verify service health and all four public URLs. The script and
+  new hosted build have not yet been run or verified.
 
 ### 2026-10-14 compatibility finding
 

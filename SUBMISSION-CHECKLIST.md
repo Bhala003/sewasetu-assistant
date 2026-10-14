@@ -17,9 +17,10 @@ endpoint behavior.
 
 ## Before submitting
 
-- [ ] Create the private GitHub repository `Bhala003/sewasetu-assistant`, add
-  the requested collaborator, and push the reviewed current source. The local
-  working copy has no remote configured.
+- [ ] Verify the private GitHub repository `Bhala003/sewasetu-assistant` exists
+  (create it if needed), add the requested collaborator, and push reviewed
+  commit `e82719b`. The local `origin` is configured; remote availability and
+  push are not yet verified.
 - [ ] Install the VPS's read-only deploy key, create the separate Git checkout,
   and follow `DEPLOYMENT.md` to run `deploy/update-vps.sh`; verify
   `https://citizen-mcp.moclo.in/confirm-application` returns HTTP 200.
