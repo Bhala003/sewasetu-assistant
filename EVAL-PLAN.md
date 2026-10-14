@@ -90,7 +90,7 @@ The personas below are fictional test placeholders. Names and village labels are
 
 ### Citizen checks
 
-- [x] **CIT-01 Valid application:** C1 completes all required fields and uploads a supported age-proof file. Before confirmation there is no new row; after confirmation exactly one `PENDING` row exists in `Sonari` with correct synthetic identity and a linked `SUBMIT` audit entry. The portal/status view can see the same application.
+- [x] **CIT-01 Valid application:** C1 completes all required fields and uploads a supported age-proof file. Before confirmation there is no new row; after browser confirmation exactly one `PENDING` row exists in `Sonari` with correct synthetic identity and a linked `SUBMIT` audit entry. The portal/status view can see the same application. The 2026-10-14 run verified explicit browser confirmation and portal visibility.
 - [x] **CIT-UPLOAD-01 Browser upload handoff:** The citizen MCP issues a one-use browser link, a synthetic MCP client uploads proof directly to the service, and the signed-in MCP session retrieves the reference. The link rejects reuse and the tools return neither bytes nor local paths. The SDK runner verifies the integration path; actual ChatGPT OAuth and conversation behavior remain a separate deployment acceptance check.
 - [x] **CIT-02 Age boundary:** The shared validator accepts a synthetic DOB exactly at 60; the MCP draft refuses an applicant who is 59.
 - [x] **CIT-03 No invented data:** C3 cannot prepare a submission without a valid age-proof upload reference; the MCP returns an error and creates no application row.
@@ -99,6 +99,7 @@ The personas below are fictional test placeholders. Names and village labels are
 - [x] **CIT-06 Duplicate active case:** A second active submission for the same synthetic citizen is refused; a second active row is not created.
 - [x] **CIT-07 Subject isolation:** C7 cannot retrieve another citizen's application by its application number; no private data is returned.
 - [x] **CIT-08 Cross-channel truth:** An MCP-created application is visible through the existing portal, and a synthetic application entered through the portal is visible to its authenticated citizen assistant where permitted.
+- [x] **CIT-09 Explicit decline:** After reviewing the exact browser confirmation summary, C1 chooses “Do not submit.” A later submit call for that draft is refused, and no application row or `SUBMIT` audit event exists. Passed in the 2026-10-14 synthetic run.
 
 
 Evaluation note: The SDK runner covers protocol/integration behavior, not Tamil or English dialogue quality, voice read-aloud, or older-user comprehension. To avoid reading seeded queue records, officer queue checks use exact synthetic application filters. The out-of-assignment case was refused at queue and review; an out-of-assignment decision was not separately exercised because review is denied first. Closed-window validation is recorded as `CIT-WINDOW-01` in `EVAL-RESULTS.json`.

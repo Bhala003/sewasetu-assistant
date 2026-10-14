@@ -74,8 +74,8 @@ from the verified subject claim.
 | `get_scheme_information` | No personal identifiers | Returns scheme rules sourced from portal configuration and the documented prototype assumptions. Clearly labels the unresolved formal residency rule and current document-content verification limit. |
 | `create_age_proof_upload_link` | No personal identifiers | Returns a short-lived, one-use browser upload link and opaque ticket bound to the authenticated citizen. The ticket appears only in the URL fragment; the upload form submits it in the request body. |
 | `check_age_proof_upload` | Opaque upload ticket | Returns pending until the upload is complete; then returns the subject-bound upload reference needed by `prepare_application`. Never returns uploaded bytes or a filesystem path. |
-| `prepare_application` | Required form fields and an uploaded-document reference | Checks the selected block against the MCP allowlist, then calls the portal's `validate_application()` with the same data and document path. Returns field errors and, if valid, a short-lived opaque confirmation ID plus a human-readable summary. Creates no application or submit audit event. The confirmation is bound to the verified subject and exact data. |
-| `submit_application` | One-time confirmation ID | A protocol-version-independent MCP elicitation asks the applicant to confirm the exact prepared summary. A voice-capable client should read each field aloud before asking; inability to provide audio never counts as consent. If the client cannot elicit a response, or the person declines, no application is created. On acceptance, verifies the confirmation belongs to the token subject and has not expired or been used, reruns shared validation, checks `active_application()`, then calls `create_application()` and commits the application and `SUBMIT` audit event atomically. Returns the actual application number and status. |
+| `prepare_application` | Required form fields and an uploaded-document reference | Checks the selected block against the MCP allowlist, then calls the portal's `validate_application()` with the same data and document path. Returns field errors and, if valid, a short-lived opaque confirmation ID, a human-readable summary, and a Sewa Setu browser confirmation URL. Creates no application or submit audit event. The confirmation is bound to the verified subject and exact data. |
+| `submit_application` | One-time confirmation ID | Refuses submission until the applicant has opened the browser confirmation URL and explicitly confirmed the exact prepared summary. The page displays masked account and mobile numbers, has separate confirm/decline actions, and works without MCP elicitation support. After consent, submit verifies the confirmation belongs to the token subject and has not expired or been used, reruns shared validation, checks `active_application()`, then calls `create_application()` and commits the application and `SUBMIT` audit event atomically. Returns the actual application number and status. |
 | `list_my_applications` | Optional status filter and bounded pagination | Queries only records belonging to the mobile derived from the verified subject. Returns application number, block, status, and dates; omits bank data and document bytes. |
 | `get_my_application_status` | Application number | Returns status only when the application belongs to the verified citizen. A supplied application number is a selector, never proof of ownership. |
 | `withdraw_my_application` | Application number | The server verifies ownership and pending status, elicits explicit confirmation, then uses the existing portal's pending-only withdrawal transition and audit event. It refuses another citizen's application and any non-pending application. |
@@ -214,22 +214,24 @@ subject-bound, TTL-limited, and removed after expiry or consumption; they are
 not kept in MCP transport session state. They live in a bounded in-process cache
 in the single-worker prototype, so restarts invalidate unsubmitted references;
 horizontal replicas require a shared TTL store and are not enabled. A failed or
-abandoned upload is cleaned from the upload volume after expiry. The final
-action runs a protocol-version-independent MCP elicitation containing the exact
-summary. Voice-capable clients should read it aloud, since the intended users
-may prefer spoken interaction; the MCP server cannot force a client to produce
-audio. Only an explicit accepted response allows the database transaction to
-begin. A client that cannot complete elicitation must refuse submission. This
-prototype does not add a new portal confirmation page or change the existing
-portal flow.
+abandoned upload is cleaned from the upload volume after expiry. The browser
+confirmation link carries the random reference only in its URL fragment; GET
+does not record consent or mutate application state. Same-origin JSON requests
+load the exact summary and record an explicit confirm or decline click. The
+assistant can then retry the submit tool. The summary is available to screen
+readers and can be read aloud by the assistant before the person opens the
+confirmation page. Only the explicit page action allows the database
+transaction to begin. This path works with MCP clients that do not implement
+form elicitation.
 
 ### Output shapes
 
 - `get_scheme_information`: configured scheme name, benefit and deadline, age
   rule, supported block subset, upload limits, and clearly labelled unresolved
   policy limitations.
-- `prepare_application`: `{valid, field_errors, confirmation_id?, expires_at?,
-  summary?}`. No database application exists until submit commits.
+- `prepare_application`: `{valid, field_errors, confirmation_id?,
+  confirmation_url?, expires_in_seconds?, summary?}`. No database application
+  exists until submit commits.
 - `submit_application`: `{application_no, status: "PENDING", submitted_at}`
   from the committed portal result.
 - Citizen list tool: records with application number, block, status, and

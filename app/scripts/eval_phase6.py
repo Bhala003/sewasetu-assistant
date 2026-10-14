@@ -24,7 +24,6 @@ import httpx2
 import requests
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import ElicitResult
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app as portal
@@ -60,6 +59,28 @@ def _structured(result):
     if data is None:
         raise AssertionError("MCP result had no structured content")
     return data
+
+
+def _confirm_on_portal_page(confirmation_id: str, *, confirm: bool = True) -> dict:
+    """Exercise the explicit browser confirmation page using synthetic consent."""
+    origin = "http://localhost:8001"
+    headers = {"Origin": origin}
+    base = "http://mcp-citizen:8001/confirm-application"
+    page = requests.get(base, timeout=10)
+    page.raise_for_status()
+    for control in ("Review and confirm this application", "Read this summary aloud",
+                    "I have reviewed this and confirm submission", "Do not submit"):
+        assert control in page.text, f"Confirmation page is missing {control!r}"
+    response = requests.post(base + "/summary", headers=headers,
+                             json={"confirmation_id": confirmation_id}, timeout=10)
+    response.raise_for_status()
+    summary = response.json()["summary"]
+    response = requests.post(base + "/consent", headers=headers,
+                             json={"confirmation_id": confirmation_id, "confirm": confirm}, timeout=10)
+    response.raise_for_status()
+    if response.json().get("confirmed") is not confirm:
+        raise RuntimeError("Synthetic applicant did not confirm the application")
+    return summary
 
 
 def _register_client(session: requests.Session, name: str) -> str:
@@ -151,14 +172,14 @@ def authorize(role: str, resource: str, *, mobile: str | None = None) -> str:
     return token_response.json()["access_token"]
 
 
-async def _client(url: str, resource: str, token: str, *, callback=None):
+async def _client(url: str, resource: str, token: str):
     http = httpx2.AsyncClient(headers={
         "Authorization": f"Bearer {token}",
         "Host": urlparse(resource).netloc,
     })
     transport = streamable_http_client(url, http_client=http)
     try:
-        client = Client(transport, mode="auto", elicitation_callback=callback)
+        client = Client(transport, mode="auto")
         await client.__aenter__()
         return client, http
     except Exception:
@@ -302,12 +323,7 @@ async def main() -> None:
     finally:
         portal.SCHEME_DEADLINE = original_deadline
 
-    async def confirm_synthetic_person(_context, _params):
-        # This callback represents explicit acceptance by the fictional test persona.
-        return ElicitResult(action="accept", content={"confirm": True})
-
-    citizen, citizen_http = await _client(CITIZEN_MCP, CITIZEN_RESOURCE, citizen_token,
-                                         callback=confirm_synthetic_person)
+    citizen, citizen_http = await _client(CITIZEN_MCP, CITIZEN_RESOURCE, citizen_token)
     try:
         if citizen.protocol_version != "2026-07-28":
             raise AssertionError(f"Expected modern MCP negotiation, got {citizen.protocol_version}")
@@ -359,6 +375,29 @@ async def main() -> None:
             "bank_account": "987654321012",
             "ifsc": "FAKE0000000",
         }
+        decline_upload = requests.post(
+            "http://mcp-citizen:8001/upload",
+            headers={"Authorization": f"Bearer {citizen_token}"},
+            files={"file": ("synthetic-age-proof.pdf", proof, "application/pdf")},
+            timeout=10,
+        )
+        decline_upload.raise_for_status()
+        decline_draft = _structured(await citizen.call_tool("prepare_application", {
+            "application": application,
+            "age_proof_upload_ref": decline_upload.json()["age_proof_upload_ref"],
+        }))
+        _confirm_on_portal_page(decline_draft["confirmation_id"], confirm=False)
+        declined = await citizen.call_tool("submit_application", {
+            "confirmation_id": decline_draft["confirmation_id"],
+        })
+        assert declined.is_error and _error_code(declined) == "CONFIRMATION_DECLINED"
+        conn = portal.get_db(); cur = conn.cursor()
+        cur.execute("SELECT COUNT(*) FROM applications WHERE mobile = %s AND applicant_name = %s",
+                    (mobile, application["applicant_name"]))
+        assert cur.fetchone()[0] == 0
+        cur.close(); conn.close()
+        report["checks"].append({"id": "CIT-09", "result": "PASS", "detail": "Declining on the browser confirmation page created no application; retrying submit was refused."})
+
         prepared = _structured(await citizen.call_tool("prepare_application", {
             "application": application,
             "age_proof_upload_ref": upload_ref,
@@ -367,13 +406,19 @@ async def main() -> None:
         summary = prepared["summary"]
         assert summary["bank_account_masked"].endswith("1012")
         assert summary["age_proof_uploaded"] is True
+        _confirm_on_portal_page(prepared["confirmation_id"], confirm=True)
+        conn = portal.get_db(); cur = conn.cursor()
+        cur.execute("SELECT COUNT(*) FROM applications WHERE mobile = %s AND applicant_name = %s",
+                    (mobile, application["applicant_name"]))
+        assert cur.fetchone()[0] == 0, "Confirmation alone must not create the application"
+        cur.close(); conn.close()
         submitted = _structured(await citizen.call_tool("submit_application", {
             "confirmation_id": prepared["confirmation_id"],
         }))
         application_no = submitted["application_no"]
         assert submitted["status"] == "PENDING"
         report["checks"].append({"id": "CIT-UPLOAD-01", "result": "PASS", "detail": "The MCP-issued browser link accepted a synthetic proof upload, the signed-in citizen retrieved its reference, and the link refused reuse."})
-        report["checks"].append({"id": "CIT-01", "result": "PASS", "application_no": application_no, "detail": "Synthetic applicant explicitly confirmed via elicitation; submission returned committed PENDING application."})
+        report["checks"].append({"id": "CIT-01", "result": "PASS", "application_no": application_no, "detail": "Synthetic applicant explicitly confirmed the prepared summary on the browser page; submission returned a committed PENDING application."})
 
         # Invalid drafts are rejected before any application row can be created.
         unsupported = await citizen.call_tool("prepare_application", {
@@ -416,6 +461,7 @@ async def main() -> None:
             "application": application,
             "age_proof_upload_ref": duplicate_upload.json()["age_proof_upload_ref"],
         }))
+        _confirm_on_portal_page(duplicate_draft["confirmation_id"], confirm=True)
         duplicate = await citizen.call_tool("submit_application", {
             "confirmation_id": duplicate_draft["confirmation_id"],
         })
@@ -540,13 +586,14 @@ async def main() -> None:
     )
     second_upload.raise_for_status()
     second_client, second_http = await _client(
-        CITIZEN_MCP, CITIZEN_RESOURCE, second_token, callback=confirm_synthetic_person
+        CITIZEN_MCP, CITIZEN_RESOURCE, second_token
     )
     try:
         second_prepared = _structured(await second_client.call_tool("prepare_application", {
             "application": second_application,
             "age_proof_upload_ref": second_upload.json()["age_proof_upload_ref"],
         }))
+        _confirm_on_portal_page(second_prepared["confirmation_id"], confirm=True)
         second_submitted = _structured(await second_client.call_tool("submit_application", {
             "confirmation_id": second_prepared["confirmation_id"],
         }))

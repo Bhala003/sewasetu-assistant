@@ -17,23 +17,33 @@ endpoint behavior.
 
 ## Before submitting
 
-- [ ] Add the citizen MCP in ChatGPT Developer mode and complete OAuth with a
-  synthetic citizen account.
-- [ ] Confirm ChatGPT sees the citizen tools, uploads a synthetic age-proof
-  file through the browser link, and submits only after explicit confirmation.
+- [ ] Create the private GitHub repository `Bhala003/sewasetu-assistant`, add
+  the requested collaborator, and push the reviewed current source. The local
+  working copy has no remote configured.
+- [ ] Install the VPS's read-only deploy key, create the separate Git checkout,
+  and follow `DEPLOYMENT.md` to run `deploy/update-vps.sh`; verify
+  `https://citizen-mcp.moclo.in/confirm-application` returns HTTP 200.
+- [ ] Reconnect the citizen MCP in Claude, complete OAuth with a synthetic
+  citizen account, and confirm Claude sees the citizen tools.
+- [ ] Use a synthetic age-proof file and verify submission stays uncommitted
+  until the applicant reviews and confirms on the Sewa Setu confirmation page.
 - [ ] Add the officer MCP separately and use it only on the exact synthetic
   case created above; verify its decision and reason in the portal.
 - [ ] Confirm service restart does not lose portal data and that the public
   deployment remains available.
-- [ ] Create the private GitHub repository `Bhala003/sewasetu-assistant`, add
-  the requested collaborator, and verify access. The current ZIP has clean Git
-  history and the intended remote URL, but repository creation/invitation is
-  still pending a connected GitHub account.
+- [ ] Verify the collaborator can access the private repository.
 - [ ] Attach `sewasetu-assistant.zip` to the application if requested. It
-  contains the sanitized `.git` history and excludes `seed/seed.sql`.
+  contains a sanitized historical
+  Git clone with the intended URL, but it predates the 2026-10-14 browser
+  confirmation and evaluator updates; regenerate it from the reviewed, current
+  source after committing and connecting the private repository.
 - [ ] Share a temporary test-officer login only through the application form's
   private field, never in the repository, public dashboard, Loom, or chat.
 - [ ] Record and link the Loom video (maximum 3 minutes) using `LOOM-SCRIPT.md`.
 
-The endpoints are publicly deployed, but ChatGPT OAuth and the officer/citizen
-conversation flows have not yet been verified in the user's ChatGPT account.
+The four endpoint URLs above were publicly verified before the confirmation
+compatibility update. The citizen and officer OAuth flows, browser confirmation
+fallback, and officer/citizen conversation outcomes still require end-to-end
+verification on the VPS. The local updated evaluator now passes 20 checks and
+the local dashboard summary reflects that run. The hosted dashboard still has
+the prior 19-check report until the current source is deployed.

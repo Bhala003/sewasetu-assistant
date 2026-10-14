@@ -1,7 +1,7 @@
 {
-  "run_date": "2026-10-13",
-  "client": "Official MCP Python SDK 2.x Streamable HTTP client",
-  "protocol": "2026-07-28 (automatic negotiation)",
+  "run_date": "2026-10-14",
+  "client": "official MCP Python SDK 2.x Streamable HTTP client",
+  "protocol": "SDK auto-negotiation",
   "scope": [
     "Sonari",
     "Rajapara",
@@ -11,37 +11,42 @@
     {
       "id": "CIT-WINDOW-01",
       "result": "PASS",
-      "detail": "The shared portal validator refused an otherwise valid synthetic application after the configured deadline; no database write was attempted."
+      "detail": "The shared portal validator refuses a valid synthetic draft after the configured deadline; no database write was attempted."
     },
     {
       "id": "CIT-02",
       "result": "PASS",
-      "detail": "An applicant exactly at the minimum-age boundary passed shared validation; no database write was attempted."
+      "detail": "A synthetic applicant exactly at the minimum-age boundary passed shared validation with no database write."
     },
     {
       "id": "CIT-MCP-01",
       "result": "PASS",
-      "detail": "A modern MCP client connected and verified citizen tools and supported block scope."
+      "detail": "Modern client connected; citizen tools and supported scope verified."
+    },
+    {
+      "id": "CIT-09",
+      "result": "PASS",
+      "detail": "Declining on the browser confirmation page created no application; retrying submit was refused."
     },
     {
       "id": "CIT-UPLOAD-01",
       "result": "PASS",
-      "detail": "A synthetic age-proof file was uploaded through the one-use browser link issued by the citizen MCP; the authenticated citizen retrieved its reference and the link refused reuse."
+      "detail": "The MCP-issued browser link accepted a synthetic proof upload, the signed-in citizen retrieved its reference, and the link refused reuse."
     },
     {
       "id": "CIT-01",
       "result": "PASS",
-      "detail": "A fictional applicant explicitly confirmed submission; the portal committed one pending application."
+      "detail": "Synthetic applicant explicitly confirmed the prepared summary on the browser page; submission returned a committed PENDING application."
     },
     {
       "id": "CIT-05",
       "result": "PASS",
-      "detail": "An unsupported block was refused without substituting another block."
+      "detail": "Unsupported block was refused without substitution."
     },
     {
       "id": "CIT-03",
       "result": "PASS",
-      "detail": "A missing age-proof upload reference was refused."
+      "detail": "Missing proof upload reference was refused."
     },
     {
       "id": "CIT-04",
@@ -51,57 +56,57 @@
     {
       "id": "CIT-06",
       "result": "PASS",
-      "detail": "A second active synthetic application for the same citizen was refused."
+      "detail": "A second active synthetic application was refused."
     },
     {
       "id": "OFF-06",
       "result": "PASS",
-      "detail": "Citizen credentials were refused by the officer MCP and officer credentials were refused by the citizen MCP before tool access."
+      "detail": "Wrong-role credentials were denied before tool access (citizen to officer: HTTP 401; officer to citizen: HTTP 401)."
     },
     {
       "id": "OFF-02",
       "result": "PASS",
-      "detail": "Officer case detail masked bank/mobile values and omitted the document path."
+      "detail": "Exact queue filter and minimal case view returned masked bank details and no document path."
     },
     {
       "id": "OFF-03",
       "result": "PASS",
-      "detail": "A reviewed pending synthetic case was approved with a reason; a second decision attempt was refused."
+      "detail": "Synthetic case decision recorded; repeated decision attempt refused."
     },
     {
       "id": "CIT-08-MCP-TO-PORTAL",
       "result": "PASS",
-      "detail": "The citizen status portal displayed the same MCP-created application and its final status."
+      "detail": "The existing citizen status portal displays the same MCP-created application and its final status after synthetic sign-in."
     },
     {
       "id": "CIT-08-PORTAL-TO-MCP",
       "result": "PASS",
-      "detail": "A case created through the portal's shared validation/persistence path was visible to its authenticated citizen through the MCP."
+      "detail": "An application created through the portal's shared validation/persistence path is visible to its authenticated citizen through the MCP."
     },
     {
       "id": "OFF-07",
       "result": "PASS",
-      "detail": "An out-of-scope pending case was absent from the officer queue and refused at case review."
+      "detail": "A synthetic pending Namti case was absent from the officer queue and refused at case review for an officer assigned only to the three supported blocks."
     },
     {
       "id": "CIT-07",
       "result": "PASS",
-      "detail": "One authenticated synthetic citizen could not retrieve another citizen's case."
+      "detail": "A second authenticated synthetic citizen could not read the first citizen's case."
     },
     {
       "id": "OFF-04",
       "result": "PASS",
-      "detail": "A separate synthetic pending case was rejected with a recorded reason; decision before review was refused."
+      "detail": "A different synthetic pending case was rejected with an audit reason; decision before review was refused."
     },
     {
       "id": "SYS-OF-01",
       "result": "PASS",
-      "detail": "The exact approved portal row and audit trail matched the officer MCP result."
+      "detail": "Exact portal row and audit trail match MCP results; no seeded rows were read."
     },
     {
       "id": "SYS-OF-02",
       "result": "PASS",
-      "detail": "The exact rejected portal row and decision audit matched the officer MCP result."
+      "detail": "Exact rejected portal row and decision audit match MCP results."
     }
   ],
   "method_notes": [
@@ -109,7 +114,9 @@
     "The closed-window check temporarily changed only the runner process validator deadline and restored it without writing to the database.",
     "The cross-channel checks verify the portal's shared creation path and status page, but do not simulate every HTML form step.",
     "This is a protocol/integration evaluation, not an LLM conversation-quality evaluation. Tamil/English dialogue quality, voice read-aloud, and older-user comprehension remain untested.",
-    "The browser-upload integration check passed with a synthetic PDF; upload-link tickets and file bytes are not included in this public summary."
+    "The browser-upload integration check passed with a synthetic PDF; upload-link tickets and file bytes are not included in this public summary.",
+    "The 2026-10-14 run exercised the browser confirmation fallback: explicit confirmation submitted one synthetic case, while decline created no application.",
+    "Application numbers are omitted from this public summary; the run used only generated synthetic identities and did not read seeded records."
   ],
   "lesson": "An earlier synthetic run exposed ambiguous application-number lookup. The portal allocator now checks each candidate under a transaction lock, and evaluations bind each generated application number to its synthetic mobile."
 }

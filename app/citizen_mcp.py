@@ -11,7 +11,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Any
 from urllib.parse import urlparse
 
 import jwt
@@ -20,7 +20,7 @@ from mcp.server import MCPServer
 from mcp.server.auth.provider import AccessToken, TokenVerifier
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.auth.middleware.auth_context import get_access_token
-from mcp.server.mcpserver import Context, Elicit, ElicitationResult, Resolve
+from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict
 from starlette.requests import Request
@@ -282,6 +282,117 @@ def _upload_form_response(html: str, status_code: int = 200) -> HTMLResponse:
     })
 
 
+def _confirmation_origin() -> str:
+    parsed = urlparse(RESOURCE)
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
+def _confirmation_request_allowed(request: Request) -> bool:
+    origin = request.headers.get("origin", "").rstrip("/")
+    allowed = {_confirmation_origin()}
+    allowed.update(value.strip().rstrip("/") for value in
+                   os.environ.get("MCP_ALLOWED_ORIGINS", "").split(",") if value.strip())
+    return origin in allowed
+
+
+def _confirmation_draft(confirmation_id: str) -> dict[str, Any] | None:
+    draft = _DRAFTS.get(_reference_key(confirmation_id))
+    if not draft or draft["expires"] <= time.time():
+        return None
+    upload = _UPLOADS.get(_reference_key(draft["upload_ref"]))
+    if not upload or upload["subject"] != draft["subject"] or upload["expires"] <= time.time() or upload.get("used"):
+        return None
+    return draft
+
+
+def _confirmation_html() -> str:
+    return '''<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Confirm pension application — Sewa Setu</title>
+<style>
+body{font:18px/1.5 system-ui,sans-serif;color:#142536;max-width:48rem;margin:2rem auto;padding:0 1rem}
+h1{font-size:1.7rem}.note{background:#f2f6fa;padding:1rem}.summary{border-collapse:collapse;width:100%;margin:1rem 0}
+.summary th,.summary td{border:1px solid #9aa9b8;padding:.55rem;text-align:left;overflow-wrap:anywhere}
+button{font:inherit;padding:.7rem 1rem;border:0;border-radius:4px;margin:.5rem .5rem .5rem 0}
+button[type=submit]{background:#124678;color:white}.cancel{background:#e8edf2;color:#142536}
+#message{margin-top:1rem} </style>
+<main><h1>Review and confirm this application</h1>
+<p class="note">Check each detail carefully. Confirm only if the applicant agrees to submit this application. This confirmation is valid for 15 minutes.</p>
+<p id="message" role="status">Loading the application summary…</p>
+<table class="summary" id="summary" hidden><tbody></tbody></table>
+<button id="read-summary" type="button" hidden>Read this summary aloud</button>
+<form id="decision" hidden>
+<button type="submit" name="decision" value="confirm">I have reviewed this and confirm submission</button>
+<button class="cancel" type="submit" name="decision" value="cancel">Do not submit</button>
+</form></main>
+<script>
+const confirmationId=location.hash.slice(1);
+history.replaceState(null,"",location.pathname);
+const message=document.getElementById("message");
+async function post(path,body){const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});const j=await r.json();if(!r.ok)throw new Error(j.message||"This confirmation link is invalid or expired.");return j;}
+function showError(error){message.textContent=error.message;document.getElementById("decision").hidden=true;}
+(async()=>{try{
+ if(!confirmationId)throw new Error("The confirmation link is incomplete. Return to your assistant and prepare the application again.");
+ const result=await post("/confirm-application/summary",{confirmation_id:confirmationId});
+ const labels={applicant_name:"Applicant name",date_of_birth:"Date of birth",village:"Village",block:"Block",bank_account_masked:"Bank account",ifsc:"IFSC",age_proof_uploaded:"Age proof uploaded",mobile_masked:"Mobile number"};
+ const body=document.querySelector("#summary tbody");
+ for(const [key,value] of Object.entries(result.summary)){const row=document.createElement("tr");const heading=document.createElement("th");const cell=document.createElement("td");heading.textContent=labels[key]||key;cell.textContent=String(value);row.append(heading,cell);body.append(row);}
+ document.getElementById("summary").hidden=false;document.getElementById("read-summary").hidden=false;document.getElementById("decision").hidden=false;message.textContent="Read the details above. Your application has not been submitted yet.";
+}catch(error){showError(error);}})();
+document.getElementById("read-summary").addEventListener("click",()=>{if(!("speechSynthesis" in window)){message.textContent="Read the details above or use your device's screen reader. Your application has not been submitted yet.";return;}const text=Array.from(document.querySelectorAll("#summary tr")).map(row=>row.cells[0].textContent+": "+row.cells[1].textContent).join(". ");speechSynthesis.cancel();const utterance=new SpeechSynthesisUtterance(text);utterance.lang="en-IN";speechSynthesis.speak(utterance);});
+document.getElementById("decision").addEventListener("submit",async event=>{event.preventDefault();const decision=event.submitter.value;const form=event.currentTarget;form.hidden=true;try{const result=await post("/confirm-application/consent",{confirmation_id:confirmationId,confirm:decision==="confirm"});message.textContent=result.confirmed?"Your confirmation is recorded. Return to your assistant to complete submission.":"You chose not to submit. No application was created.";}catch(error){showError(error);}});
+</script></html>'''
+
+
+async def _confirmation_page(_request: Request) -> HTMLResponse:
+    return HTMLResponse(_confirmation_html(), headers={
+        "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    })
+
+
+async def _confirmation_summary(request: Request) -> JSONResponse:
+    if not _confirmation_request_allowed(request):
+        return JSONResponse({"message": "This request did not come from the Sewa Setu confirmation page."}, status_code=403)
+    try:
+        body = await request.json()
+        confirmation_id = str(body.get("confirmation_id", ""))
+    except Exception:
+        return JSONResponse({"message": "The confirmation request could not be read."}, status_code=400)
+    draft = _confirmation_draft(confirmation_id)
+    if not draft:
+        return JSONResponse({"message": "This confirmation link expired or is no longer valid. Return to your assistant and prepare the application again."}, status_code=410)
+    if draft.get("consented_at"):
+        return JSONResponse({"message": "This application has already been confirmed. Return to your assistant to complete submission."}, status_code=409)
+    if draft.get("declined"):
+        return JSONResponse({"message": "You chose not to submit this application. Return to your assistant and prepare a new application only if you want to continue."}, status_code=409)
+    return JSONResponse({"summary": draft["summary"], "expires_in_seconds": max(0, int(draft["expires"] - time.time()))}, headers={"Cache-Control": "no-store"})
+
+
+async def _record_confirmation(request: Request) -> JSONResponse:
+    if not _confirmation_request_allowed(request):
+        return JSONResponse({"message": "This request did not come from the Sewa Setu confirmation page."}, status_code=403)
+    try:
+        body = await request.json()
+        confirmation_id = str(body.get("confirmation_id", ""))
+        confirm = body.get("confirm") is True
+    except Exception:
+        return JSONResponse({"message": "The confirmation response could not be read."}, status_code=400)
+    draft = _confirmation_draft(confirmation_id)
+    if not draft:
+        return JSONResponse({"message": "This confirmation link expired or is no longer valid. Return to your assistant and prepare the application again."}, status_code=410)
+    if draft.get("consented_at"):
+        return JSONResponse({"message": "This application has already been confirmed."}, status_code=409)
+    if draft.get("declined"):
+        return JSONResponse({"message": "You chose not to submit this application. No further confirmation is accepted for this draft."}, status_code=409)
+    if not confirm:
+        draft["declined"] = True
+        return JSONResponse({"confirmed": False}, headers={"Cache-Control": "no-store"})
+    draft["consented_at"] = time.time()
+    return JSONResponse({"confirmed": True}, headers={"Cache-Control": "no-store"})
+
+
 async def _upload_form_page(_request: Request) -> HTMLResponse:
     return _upload_form_response(_upload_form_html())
 
@@ -449,35 +560,25 @@ async def prepare_application(application: ApplicationFields, age_proof_upload_r
         _DRAFTS[_reference_key(ref)] = {"created": now, "expires": now + TTL_SECONDS,
                         "subject": subject, "mobile": mobile,
                         "application": application, "upload_ref": age_proof_upload_ref,
-                        "summary": summary}
-    return {"valid": True, "confirmation_id": ref, "expires_in_seconds": TTL_SECONDS, "summary": summary}
-
-
-async def _submission_confirmation(confirmation_id: str, ctx: Context) -> Elicit[ExplicitConfirmation]:
-    """Elicit the prepared summary with support for both MCP protocol eras."""
-    subject, _mobile = _subject(ctx)
-    draft = _DRAFTS.get(_reference_key(confirmation_id))
-    if not draft or draft["subject"] != subject or draft["expires"] <= time.time():
-        _tool_error("CONFIRMATION_EXPIRED", "Prepare the application again; this confirmation has expired or was already used.")
-    upload = _UPLOADS.get(_reference_key(draft["upload_ref"]))
-    if not upload or upload["subject"] != subject or upload["expires"] <= time.time() or upload.get("used"):
-        _tool_error("UPLOAD_INVALID", "Upload the age-proof document again before submitting.")
-    prompt = (
-        "Read each field aloud first when the client supports voice, then ask the applicant to confirm. "
-        "Selecting Confirm authorizes submission; Cancel leaves it unsubmitted. Audio is not required "
-        "and must never be treated as consent.\n"
-        + json.dumps(draft["summary"], ensure_ascii=False)
-    )
-    return Elicit(prompt, ExplicitConfirmation)
+                        "summary": summary, "consented_at": None, "declined": False}
+    origin = _confirmation_origin()
+    confirmation_url = f"{origin}/confirm-application#{ref}"
+    return {
+        "valid": True,
+        "confirmation_id": ref,
+        "confirmation_url": confirmation_url,
+        "confirmation_instructions": "Before calling submit_application, open the confirmation_url for the applicant. Read the exact summary aloud when helpful and have the applicant review it and choose either confirm or do not submit. Only the applicant's click on the confirmation page authorizes submission. Then call submit_application with this confirmation_id.",
+        "expires_in_seconds": TTL_SECONDS,
+        "summary": summary,
+    }
 
 
 @server.tool()
 async def submit_application(
     confirmation_id: str,
-    confirmation: Annotated[ElicitationResult[ExplicitConfirmation], Resolve(_submission_confirmation)],
     ctx: Context,
 ) -> dict[str, Any]:
-    """Submit a prepared application after the applicant has explicitly confirmed its summary."""
+    """Submit a prepared application only after the applicant confirms its summary on the Sewa Setu page."""
     subject, mobile = _subject(ctx)
     draft_key = _reference_key(confirmation_id)
     draft = _DRAFTS.get(draft_key)
@@ -486,8 +587,15 @@ async def submit_application(
     upload = _UPLOADS.get(_reference_key(draft["upload_ref"]))
     if not upload or upload["subject"] != subject or upload["expires"] <= time.time() or upload.get("used"):
         _tool_error("UPLOAD_INVALID", "Upload the age-proof document again before submitting.")
-    if confirmation.action != "accept" or not confirmation.data or confirmation.data.confirm is not True:
-        _tool_error("CONFIRMATION_REQUIRED", "The applicant did not confirm. No application was submitted.")
+    if draft.get("declined"):
+        _tool_error("CONFIRMATION_DECLINED", "The applicant chose not to submit. No application was created. Prepare a new application only if the applicant asks to continue.")
+    if not draft.get("consented_at"):
+        origin = _confirmation_origin()
+        _tool_error(
+            "CONFIRMATION_REQUIRED",
+            "No application was submitted. The applicant must review and confirm the exact summary on the Sewa Setu confirmation page, then ask the assistant to retry.",
+            confirmation_url=f"{origin}/confirm-application#{confirmation_id}",
+        )
     if (draft["expires"] <= time.time() or _DRAFTS.get(draft_key) is not draft
             or upload["expires"] <= time.time()
             or _UPLOADS.get(_reference_key(draft["upload_ref"])) is not upload):
@@ -640,4 +748,7 @@ app.router.routes.extend([
     Route("/upload", _upload, methods=["POST"]),
     Route("/upload-form", _upload_form_page, methods=["GET"]),
     Route("/upload-form", _upload_with_ticket, methods=["POST"]),
+    Route("/confirm-application", _confirmation_page, methods=["GET"]),
+    Route("/confirm-application/summary", _confirmation_summary, methods=["POST"]),
+    Route("/confirm-application/consent", _record_confirmation, methods=["POST"]),
 ])

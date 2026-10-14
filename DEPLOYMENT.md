@@ -113,6 +113,47 @@ From a network outside the VM, verify:
 6. Restart the Compose stack and confirm database, upload, certificate, and
    scheduler state persist as expected.
 
+## Git-based VPS updates
+
+Use the private `Bhala003/sewasetu-assistant` GitHub repository as the source
+for code updates. Give the VPS a repository-scoped, read-only GitHub deploy key;
+keep its private key on the VPS and add only the `.pub` key in the repository's
+Deploy keys settings. Keep `.env.production` on the VPS and out of Git.
+
+After creating the private GitHub repository, generate the key on the VPS and
+add the displayed public key under the repo's **Settings → Deploy keys**. Leave
+write access disabled:
+
+```sh
+ssh-keygen -t ed25519 -C sewasetu-vps-readonly -f /root/.ssh/sewasetu_assistant_readonly
+cat /root/.ssh/sewasetu_assistant_readonly.pub
+```
+
+For the first Git checkout on the current VPS, retain the ZIP deployment at
+`/root/sewasetu` as a rollback copy. Clone into a separate directory and copy
+the production environment file without printing its contents:
+
+```sh
+GIT_SSH_COMMAND='ssh -i /root/.ssh/sewasetu_assistant_readonly -o IdentitiesOnly=yes' \
+  git clone git@github.com:Bhala003/sewasetu-assistant.git /root/sewasetu-git
+install -m 0600 /root/sewasetu/.env.production /root/sewasetu-git/.env.production
+```
+
+The update script fixes the Compose project name to `sewasetu`, which is the
+name used by the running deployment and its named volumes. Run it from the
+checkout after each local push:
+
+```sh
+cd /root/sewasetu-git
+bash deploy/update-vps.sh
+```
+
+The script refuses to deploy a dirty checkout, fast-forward pulls the current
+branch, validates Compose configuration, rebuilds the application services,
+recreates the app stack, and prints its status. It does not remove volumes.
+Keep the existing Nginx proxy and run the external URL checks below after each
+update. Never use `docker compose down -v` for this deployment.
+
 ## Backup and operations
 
 - Back up PostgreSQL with `docker compose --env-file .env.production -f docker-compose.yml -f docker-compose.prod.yml exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > sewasetu-backup.dump`.

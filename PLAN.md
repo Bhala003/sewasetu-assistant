@@ -126,9 +126,63 @@ The review is a checkpoint, not a second approval gate for routine implementatio
 
 - **Phase 1 — complete.** Static architecture and rule map are in `ARCHITECTURE.md`. Your decisions are synthetic-only evaluation data and the supported block subset Sonari, Rajapara, and Borgaon. Compose started `app`, `db`, `scheduler`, and `smsgw`; PostgreSQL readiness passed; portal and SMS gateway returned HTTP 200. Seeded applicant rows were not inspected or used for evaluation.
 - **Phase 2 — complete.** Personas, workflows, acceptance checks, and privacy/misuse cases are in `EVAL-PLAN.md`. Decisions recorded: credible persona styles; Tamil and English eval conversations; declared village in a supported block for this prototype (formal residency policy remains unresolved for production); listed age-proof examples are guidance only and do not add an agent-only rule; synthetic officer covers Sonari, Rajapara, and Borgaon; officer MCP masks bank numbers while the unchanged portal remains available for full details. Citizen submission requires explicit confirmation; officer decisions require a presented case and a recorded reason.
-- **Phase 3 — complete.** `MCP-CONTRACTS.md` defines separate applicant and officer resources, tools and schemas, token audiences/scopes, subject derivation, block restrictions, confirmation elicitation, upload, error handling, data flow, and threat controls. The services do not add a new portal confirmation page; a client without elicitation must refuse consequential citizen actions. Implementation verification remains in Phases 4–5.
-- **Phase 4 - implementation complete; browser upload adapter evaluated locally and verified on the VPS.** `app/citizen_mcp.py` exposes the citizen Streamable HTTP endpoint with portal OAuth discovery, audience/role/scope checks, applicant-owned status, the three-block restriction, uploads, explicit submission confirmation, and shared portal validation/create/withdraw/audit logic. A one-use, 15-minute upload link lets MCP clients without multipart upload tools send the file directly through a browser page. User confirmed the summary is clear and prefers read-aloud where supported; actual Tamil/English and voice comprehension remain part of conversational evaluation. The new upload route returned HTTPS 200 on the hosted citizen service; authenticated ChatGPT interaction remains to be verified.
+- **Phase 3 — complete.** `MCP-CONTRACTS.md` defines separate applicant and officer resources, tools and schemas, token audiences/scopes, subject derivation, block restrictions, browser confirmation, upload, error handling, data flow, and threat controls. The citizen MCP uses a short-lived confirmation page so submission works with clients that do not support MCP form elicitation. Implementation verification remains in Phases 4–5.
+- **Phase 4 - implementation complete; browser upload adapter evaluated locally and verified on the VPS.** `app/citizen_mcp.py` exposes the citizen Streamable HTTP endpoint with portal OAuth discovery, audience/role/scope checks, applicant-owned status, the three-block restriction, uploads, explicit submission confirmation, and shared portal validation/create/withdraw/audit logic. A one-use, 15-minute upload link lets MCP clients without multipart upload tools send the file directly through a browser page. The citizen MCP also presents a short-lived confirm/decline page that must be explicitly accepted before submission. User confirmed the summary is clear and prefers read-aloud where supported; actual Tamil/English and voice comprehension remain part of conversational evaluation. The new upload route returned HTTPS 200 on the hosted citizen service; authenticated ChatGPT interaction remains to be verified.
 - **Phase 5 - implementation complete; technical decisions verified in Phase 6.** `app/officer_mcp.py` provides the separate officer endpoint, assigned-block queue and case access, masked data, reviewed-case requirement, and approve/reject with a required reason. The 2026-10-13 synthetic evaluation confirmed approval, rejection, repeat-decision refusal, masked data, audit actor/reason, and out-of-scope block denial.
-- **Phase 6 - protocol/integration evaluation complete; conversational review remains.** `app/scripts/eval_phase6.py` uses the official MCP Python SDK 2.x Streamable HTTP client. The final 2026-10-13 run passed 19 synthetic checks, including the new browser age-proof upload path, confirmation, invalid inputs, duplicate prevention, wrong-role and cross-citizen isolation, closed-window shared validation, officer decisions and block isolation, both portal/MCP visibility directions, and exact portal/database/audit results. Results are in `EVAL-RESULTS.json`; the public-safe dashboard summary is in `app/eval_results_public.json`; run procedure and limits are in `EVAL-RUNBOOK.md`. The ambiguous application-number run was invalid; allocator collision checks fixed it. No seed applicant rows were used. Tamil/English LLM conversation quality and voice read-aloud were not tested by this SDK runner.
-- **Phase 7 - hosted build verified; authenticated end-to-end acceptance and repository handoff remain in progress.** The user reports all Compose services running on the Hostinger KVM 1 VPS, with loopback bindings for ports 18000-18002. The user verified all three subdomains resolve to `187.127.189.10`; portal, eval dashboard, authorization-server metadata, and both protected-resource metadata endpoints return HTTPS 200. A fresh external check confirms the citizen `/upload-form` page returns 200 and the public dashboard includes `CIT-UPLOAD-01`; direct unauthenticated MCP access returns 401 as expected. The current public endpoints and four form values are listed in `SUBMISSION-CHECKLIST.md`. Authenticated OAuth from ChatGPT, citizen submission through ChatGPT, officer review/decision through ChatGPT, portal/audit confirmation, and restart persistence are not yet demonstrated. The public dashboard now shows 19 redacted synthetic checks, lessons, and limits. The local Git repo excludes operational `seed/seed.sql`; `sewasetu-assistant.zip` is built from a clean clone, includes sanitized `.git` history, and has the intended `origin` URL. The private GitHub repository and collaborator invitation still require a connected GitHub account.
+- **Phase 6 - protocol/integration evaluation passed; conversational review remains.** `app/scripts/eval_phase6.py` uses the official MCP Python SDK 2.x Streamable HTTP client. The 2026-10-14 run passed 20 synthetic checks, including explicit browser confirm/decline, duplicate prevention, invalid inputs, wrong-role and cross-citizen isolation, closed-window shared validation, officer decisions and block isolation, both portal/MCP visibility directions, and exact portal/database/audit results. Results are in `EVAL-RESULTS.json`, the public-safe dashboard summary is in `app/eval_results_public.json`, and run procedure/limits are in `EVAL-RUNBOOK.md`. The first rerun exposed missing browser consent in two evaluator scenarios; the runner was corrected and the complete rerun passed. No seed applicant rows were read. Tamil/English LLM conversation quality and voice read-aloud were not tested by this SDK runner.
+- **Phase 7 - hosted build verified; authenticated end-to-end acceptance and repository handoff remain in progress.** The user reports all Compose services running on the Hostinger KVM 1 VPS, with loopback bindings for ports 18000-18002. The user verified all three subdomains resolve to `187.127.189.10`; portal, eval dashboard, authorization-server metadata, and both protected-resource metadata endpoints return HTTPS 200. A fresh external check confirms the citizen `/upload-form` page returns 200 and the public dashboard includes `CIT-UPLOAD-01`; direct unauthenticated MCP access returns 401 as expected. The current public endpoints and four form values are listed in `SUBMISSION-CHECKLIST.md`. Authenticated OAuth from Claude/ChatGPT, citizen submission, officer review/decision, portal/audit confirmation, and restart persistence on the VPS remain to be demonstrated against the current build. The hosted dashboard was last verified with 19 redacted synthetic checks; the current local dashboard serves the updated 20-check report. The local working copy excludes operational `seed/seed.sql` but has no remote; the existing `sewasetu-assistant.zip` contains a sanitized historical `.git` clone and intended origin but predates current updates. The private GitHub repository and collaborator invitation still require creation and access verification.
 - **Phase 8 - reviewed; submission materials drafted.** `DESIGN-NOTE.md`, `LOOM-SCRIPT.md`, and `SUBMISSION-CHECKLIST.md` are ready for human review. The Loom recording, ChatGPT citizen/officer walkthrough, private repository creation, and final credential handoff remain incomplete.
+
+### Phase 7 review — repeatable Git deployment (2026-10-14)
+
+- **Current state:** The VPS is running the ZIP-based Compose deployment at
+  `/root/sewasetu`. The local `main` branch has no Git remote configured, and
+  the private GitHub repository still needs to be created.
+- **Plan fit:** Replace recurring ZIP transfers with a private Git source and
+  an auditable VPS pull/build/restart procedure, while retaining the running
+  `sewasetu` Compose project identity and its named database volume.
+- **Changes prepared:** `.gitignore` now excludes deployment ZIP variants;
+  `deploy/update-vps.sh` refuses a dirty checkout, fast-forward pulls, validates
+  Compose, rebuilds app services, and updates the existing named project.
+  `DEPLOYMENT.md` documents read-only deploy-key setup, a separate initial Git
+  checkout, and the production environment file handoff.
+- **Acceptance still pending:** Create the private repo, review and commit only
+  intended files, push `main`, install the read-only deploy key, then pull and
+  run the script on the VPS. Verify service health and all four public URLs.
+  The script and new hosted build have not yet been run or verified.
+
+### 2026-10-14 compatibility finding
+
+Claude connected and discovered all eight citizen tools, but its client did not
+declare MCP form elicitation support. Its submission attempt therefore stopped
+before creating an application. The citizen submission flow now includes a
+short-lived browser confirmation page that displays the exact prepared summary;
+only an explicit applicant click allows `submit_application` to commit. The
+synthetic evaluator and contracts were updated for this flow. The updated
+20-check local evaluation passed on 2026-10-14. The new build is not deployed
+to the VPS yet, so hosted submission and conversational behavior remain
+unverified.
+
+### Phase 4 review — Claude confirmation compatibility (2026-10-14)
+
+- **Scope:** Fix the citizen submission blocker reported by Claude while
+  preserving portal eligibility rules, the supported block allowlist, and the
+  requirement for explicit applicant consent.
+- **Deliverables:** A client-independent confirmation step, a readable summary
+  containing the same masked fields as before, no application write before
+  consent, unchanged shared validation and portal persistence, and an updated
+  deployment package.
+- **Dependency/finding:** Claude connected and discovered the citizen tools but
+  did not declare MCP form elicitation. The failed attempt reported no
+  submission. The previous elicitation-based step could not complete in this
+  client.
+- **Design decision:** Use a short-lived Sewa Setu browser page. The applicant
+  explicitly chooses confirm or do not submit; only confirmation permits the
+  assistant's subsequent submit call to create the application. This relies on
+  the user's earlier decision that the summary is clear and read-aloud is
+  helpful where available; no new policy or eligibility decision is needed.
+- **Phase 6 review before rerunning evaluation:** Exercise confirm and decline
+  actions with synthetic data, verify application and audit outcomes in the
+  portal/database, and rerun the existing negative and officer checks. Update
+  the public dashboard only with evidence from the rerun. Human review remains
+  necessary for Claude's actual link handoff and older-user comprehension.
