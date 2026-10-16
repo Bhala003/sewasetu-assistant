@@ -2,6 +2,11 @@
 # The host web server can proxy the three moclo.in subdomains to these
 # loopback-only ports. Do not start the bundled Caddy service with this overlay.
 services:
+  caddy:
+    # The host reverse proxy owns public ports 80/443. Keep bundled Caddy
+    # available only for deployments that explicitly enable this profile.
+    profiles: ["bundled-proxy"]
+
   app:
     ports:
       - "127.0.0.1:18000:8000"

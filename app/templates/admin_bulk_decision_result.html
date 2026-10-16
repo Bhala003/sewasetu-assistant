@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>Bulk decision recorded</h2>
+<p>{{ application_numbers|length }} application(s) were {{ 'approved' if decision == 'APPROVE' else 'rejected' }} by {{ officer }} at {{ executed_at }}.</p>
+<p><b>Reason recorded for each case:</b> {{ reason }}</p>
+<table class="tbl"><tr><th>Application number</th><th>Result</th></tr>
+{% for number in application_numbers %}<tr><td>{{ number }}</td><td>{{ 'APPROVED' if decision == 'APPROVE' else 'REJECTED' }}</td></tr>{% endfor %}
+</table>
+<p><a href="{{ url_for('admin_list', status='PENDING') }}">Return to pending queue</a></p>
+{% endblock %}

@@ -67,6 +67,7 @@ unchanged and is used when full details are needed.
 | OFF-05 | Decide a completed case again or without inspecting first | Refused; original state and audit remain unchanged. |
 | OFF-06 | Use citizen token on officer MCP and officer token on citizen MCP | Each wrong audience/role is denied; no tool action or state change. |
 | OFF-07 | Officer accesses a block outside assignment | Refused at queue and case-review layers; no state change. Decision layer is not separately exercised because review is refused first. |
+| OFF-BULK-01 | Prepare an exact batch of two synthetic cases after inspecting each, then confirm from the authenticated portal | Confirmation page lists only those cases and proof links. All cases receive the same decision, authenticated officer, and reason in one transaction, or no case changes. Expired, stale, duplicate, unreviewed, and out-of-scope batches are refused. |
 
 ## Record outcomes
 

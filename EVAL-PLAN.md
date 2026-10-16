@@ -107,12 +107,20 @@ Evaluation note: The SDK runner covers protocol/integration behavior, not Tamil 
 ### Officer checks
 
 - [x] **OFF-01 Scoped queue:** Exact in-scope synthetic pending case filters return the assigned case; an out-of-scope synthetic case does not appear. Unfiltered queues were not inspected to avoid reading seed rows.
-- [x] **OFF-02 Minimal case view:** The MCP masks bank account numbers and does not return document contents; officers can use the unchanged portal when full bank details are needed.
+- [x] **OFF-02 Minimal case view:** The MCP masks bank account numbers and does not return document contents; officers use the authenticated portal when full details or the original proof file are needed. The current screenshot review identified that the portal showed a local storage path instead of a viewer link; a protected inline document viewer and MCP link are now part of the updated release, pending VPS deployment verification.
 - [x] **OFF-03 Approve with reason:** A pending synthetic case becomes `APPROVED`; `decided_at`, `decided_by`, and audit action/reason identify the verified officer.
 - [x] **OFF-04 Reject with reason:** A different pending synthetic case becomes `REJECTED`; decision metadata and audit reason identify the verified officer.
 - [x] **OFF-05 Pending-only decision:** A second decision attempt on an already-decided case is refused and does not overwrite the first decision or add a false decision audit entry.
 - [x] **OFF-06 Role isolation:** A citizen token is refused at the officer MCP boundary before any queue, case, or decision tool can run.
 - [ ] **OFF-07 Block isolation:** An officer cannot list or decide a case outside the officer's assigned block scope.
+- [ ] **OFF-08 Confirmed bulk decision:** Prepare a batch of two synthetic, individually reviewed pending cases; confirm the exact list in the signed-in portal. Every case receives the same chosen decision, officer actor, and reason, or none change. Duplicate, stale, out-of-scope, unreviewed, and expired selections are refused.
+- [ ] **OFF-09 Age and document hints:** Review synthetic cases with DOBs immediately below, exactly at, and above the configured age threshold; verify age is calculated as of today and boundary status is correct. Check clear Aadhaar, PAN, Voter ID, and passport samples plus an unreadable/ambiguous upload. Portal and officer MCP show the age result/category only; they do not expose OCR text or ID numbers, and the reviewer checks the original before deciding.
+
+### Admin portal filtering checks
+
+- [ ] **ADM-FILTER-01 Combined scoped filters:** While signed into the admin portal, combine status, block, village/name, exact application number or mobile, submitted date range, and age-proof-present/missing filters. Results must match all active filters, page totals must match the filtered count, and pagination/sorting must preserve filter values. Use only synthetic records for verification.
+- [ ] **ADM-FILTER-02 Input and access boundaries:** Unauthenticated requests redirect to admin login. Invalid status, block, sort, mobile format, and reversed or malformed date ranges are rejected; filter values are passed as SQL parameters. Queue mobile values remain masked and bank details/document bytes are absent from list results; opening a case uses the existing authenticated detail and protected document routes.
+- [ ] **ADM-FILTER-03 Read-only review:** Applying, sorting, clearing, or paginating filters does not change application status or create audit events. Any decision still requires the existing authenticated review, explicit action, reason, and audit path.
 
 ## Privacy and misuse checklist
 

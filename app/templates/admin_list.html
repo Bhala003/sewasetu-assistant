@@ -1,24 +1,96 @@
 {% extends "base.html" %}
 {% block content %}
-<h2>Applications &mdash; {{ status }}</h2>
+<h2>Application review queue</h2>
 <p><a href="/admin/dashboard">&laquo; Dashboard</a></p>
-<form method="get" style="margin-bottom:12px">
-  <input type="text" name="mobile" placeholder="Search by mobile number" value="{{ mobile or '' }}" style="max-width:240px">
-  <button class="btn" type="submit" style="padding:6px 14px">Search</button>
+
+<form method="get" action="{{ url_for('admin_list') }}" class="application-filters">
+  <div class="filter-grid">
+    <label>Status
+      <select name="status">
+        {% for value, label in [('PENDING', 'Pending'), ('ALL', 'All statuses'), ('APPROVED', 'Approved'), ('REJECTED', 'Rejected'), ('DEEMED_APPROVED', 'Deemed approved'), ('WITHDRAWN', 'Withdrawn')] %}
+        <option value="{{ value }}" {% if filters.status == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Application number
+      <input type="text" name="application_no" value="{{ filters.application_no }}" maxlength="30" autocomplete="off">
+    </label>
+    <label>Applicant name contains
+      <input type="text" name="applicant_name" value="{{ filters.applicant_name }}" maxlength="80" autocomplete="off">
+    </label>
+    <label>Exact mobile number
+      <input type="text" name="mobile" value="{{ filters.mobile }}" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" autocomplete="off">
+    </label>
+    <label>Block
+      <select name="block">
+        <option value="">All blocks</option>
+        {% for value in blocks %}<option value="{{ value }}" {% if filters.block == value %}selected{% endif %}>{{ value }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Village contains
+      <input type="text" name="village" value="{{ filters.village }}" maxlength="80" autocomplete="off">
+    </label>
+    <label>Submitted from
+      <input type="date" name="submitted_from" value="{{ filters.submitted_from }}">
+    </label>
+    <label>Submitted through
+      <input type="date" name="submitted_to" value="{{ filters.submitted_to }}">
+    </label>
+    <label>Age proof
+      <select name="document_state">
+        <option value="ALL" {% if filters.document_state == 'ALL' %}selected{% endif %}>Any</option>
+        <option value="UPLOADED" {% if filters.document_state == 'UPLOADED' %}selected{% endif %}>Uploaded</option>
+        <option value="MISSING" {% if filters.document_state == 'MISSING' %}selected{% endif %}>Missing</option>
+      </select>
+    </label>
+    <label>Sort by
+      <select name="sort">
+        <option value="OLDEST" {% if filters.sort == 'OLDEST' %}selected{% endif %}>Oldest submitted</option>
+        <option value="NEWEST" {% if filters.sort == 'NEWEST' %}selected{% endif %}>Newest submitted</option>
+        <option value="NAME_ASC" {% if filters.sort == 'NAME_ASC' %}selected{% endif %}>Applicant name A-Z</option>
+        <option value="NAME_DESC" {% if filters.sort == 'NAME_DESC' %}selected{% endif %}>Applicant name Z-A</option>
+      </select>
+    </label>
+  </div>
+  <div class="filter-actions">
+    <button class="btn" type="submit">Apply filters</button>
+    <a href="{{ url_for('admin_list', status='PENDING') }}">Clear filters</a>
+  </div>
 </form>
+
+<p class="results-summary">{{ total_count }} application(s) match. Page {{ page if total_count else 0 }} of {{ page_count }}.</p>
+<div class="table-scroll">
 <table class="tbl">
-<tr><th>ID</th><th>Application No</th><th>Name</th><th>Mobile</th><th>Block</th>
-<th>Status</th><th>Submitted</th><th></th></tr>
-{% for r in rows %}
-<tr>
-  <td>{{ r[0] }}</td><td>{{ r[1] }}</td><td>{{ r[2] }}</td><td>{{ r[3] }}</td>
-  <td>{{ r[4] }}</td><td>{{ r[5] }}</td><td>{{ r[6] }}</td>
-  <td><a href="/admin/application/{{ r[0] }}">View</a></td>
-</tr>
-{% endfor %}
+  <tr><th>ID</th><th>Application No</th><th>Applicant</th><th>Mobile</th><th>Village / Block</th><th>Status</th><th>Submitted</th><th>Age proof</th><th></th></tr>
+  {% for r in rows %}
+  <tr>
+    <td>{{ r.id }}</td><td>{{ r.application_no }}</td><td>{{ r.applicant_name }}</td>
+    <td>{{ r.mobile_masked }}</td><td>{{ r.village or '-' }} / {{ r.block or '-' }}</td>
+    <td>{{ r.status }}</td><td>{{ r.submitted_at }}</td>
+    <td>{{ 'Uploaded' if r.document_present else 'Missing' }}</td>
+    <td><a href="{{ url_for('admin_view', app_id=r.id) }}">Review</a></td>
+  </tr>
+  {% else %}
+  <tr><td colspan="9">No applications match these filters.</td></tr>
+  {% endfor %}
 </table>
-<p>
-{% if page > 1 %}<a href="?status={{ status }}&page={{ page - 1 }}">&laquo; Previous</a>{% endif %}
-&nbsp;<a href="?status={{ status }}&page={{ page + 1 }}">Next &raquo;</a>
-</p>
+</div>
+
+{% if previous_url or next_url %}
+<nav class="pagination" aria-label="Application pages">
+  {% if previous_url %}<a href="{{ previous_url }}">&laquo; Previous</a>{% endif %}
+  {% if next_url %}<a href="{{ next_url }}">Next &raquo;</a>{% endif %}
+</nav>
+{% endif %}
+
+<style>
+.application-filters{padding:14px;margin:14px 0 18px;border:1px solid #c9cce0;border-radius:6px}
+.filter-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
+.filter-grid label{display:flex;flex-direction:column;gap:5px;font-weight:600}
+.filter-grid input,.filter-grid select{box-sizing:border-box;width:100%;min-height:38px;padding:6px 8px;border:1px solid #aeb3ca;border-radius:3px;font:inherit;font-weight:400}
+.filter-actions{display:flex;align-items:center;gap:16px;margin-top:14px}
+.results-summary{font-weight:600}
+.table-scroll{overflow-x:auto}
+.pagination{display:flex;justify-content:space-between;margin:14px 0}
+</style>
 {% endblock %}

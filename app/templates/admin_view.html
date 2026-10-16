@@ -5,18 +5,25 @@
 <table class="tbl" style="max-width:640px">
   <tr><th>Applicant Name</th><td>{{ a[1] }}</td></tr>
   <tr><th>Mobile</th><td>{{ a[2] }}</td></tr>
-  <tr><th>Date of Birth</th><td>{{ a[3] }}</td></tr>
+  <tr><th>Date of Birth</th><td>{{ a[3] }}{% if age_years is not none %} <span class="age-result {{ 'eligible' if age_eligible else 'ineligible' }}">{{ age_years }} years — {{ 'meets' if age_eligible else 'does not meet' }} minimum age ({{ minimum_age }})</span>{% else %} <span class="age-result ineligible">Age unavailable</span>{% endif %}</td></tr>
   <tr><th>Gender</th><td>{{ a[4] }}</td></tr>
   <tr><th>Marital Status</th><td>{{ a[5] }}</td></tr>
   <tr><th>Village</th><td>{{ a[6] }}</td></tr>
   <tr><th>Block</th><td>{{ a[7] }}</td></tr>
   <tr><th>Bank Account</th><td>{{ a[8] }}</td></tr>
   <tr><th>IFSC</th><td>{{ a[9] }}</td></tr>
-  <tr><th>Document</th><td>{{ a[10] or '-' }}</td></tr>
+  <tr><th>Age proof</th><td>{% if a[10] %}<a href="{{ url_for('admin_application_document', app_id=app_id) }}" target="_blank" rel="noopener">View uploaded document</a>{% else %}No document uploaded{% endif %}</td></tr>
+  <tr><th>Detected document type</th><td><span class="document-type">{{ document_type }}</span><br><span class="note">Automatic text match only. It does not prove authenticity or age; inspect the original document.</span></td></tr>
   <tr><th>Status</th><td><b>{{ a[11] }}</b></td></tr>
   <tr><th>Submitted</th><td>{{ a[12] }}</td></tr>
   <tr><th>Decided</th><td>{{ a[13] or '-' }} {% if a[14] %}by {{ a[14] }}{% endif %}</td></tr>
 </table>
+<style>
+.age-result{display:inline-block;margin-left:.45rem;padding:.18rem .45rem;border-radius:3px;font-size:.88em;font-weight:bold}
+.age-result.eligible{background:#e4f4e8;color:#176b2c}
+.age-result.ineligible{background:#fde8e7;color:#9b1c1c}
+.document-type{font-weight:bold}
+</style>
 {% if a[11] == 'PENDING' %}
 <h3>Decision</h3>
 <form method="post" action="/admin/approve/{{ app_id }}" style="display:inline">

@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>Review bulk {{ 'approval' if decision == 'APPROVE' else 'rejection' }}</h2>
+<p>This is an exact list of {{ cases|length }} pending applications. No decisions are made until you confirm below.</p>
+<p><b>Decision:</b> {{ 'Approve' if decision == 'APPROVE' else 'Reject' }} each selected application</p>
+<p><b>Reason recorded for each case:</b> {{ reason }}</p>
+<p class="note">Open each case and document link, review the evidence, then check every box. This link expires at {{ expires_at }}.</p>
+{% if message %}<div class="flash">{{ message }}</div>{% endif %}
+<form method="post">
+<table class="tbl">
+  <tr><th>Review</th><th>Application</th><th>Applicant</th><th>DOB</th><th>Village / Block</th><th>Age proof</th></tr>
+  {% for a in cases %}
+  <tr>
+    <td><label style="margin:0"><input type="checkbox" name="reviewed_application" value="{{ a[1] }}"> I reviewed</label></td>
+    <td><a href="{{ url_for('admin_view', app_id=a[0]) }}" target="_blank" rel="noopener">{{ a[1] }}</a></td>
+    <td>{{ a[2] }}</td><td>{{ a[3] }}</td><td>{{ a[4] }} / {{ a[5] }}</td>
+    <td>{% if a[6] %}<a href="{{ url_for('admin_application_document', app_id=a[0]) }}" target="_blank" rel="noopener">View proof</a>{% else %}Missing{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+<p class="note">The decision will be recorded separately against every application and attributed to your officer account. If any selected case is no longer pending or assigned to you, the whole batch will be cancelled.</p>
+<button class="btn" type="submit" name="confirm" value="CONFIRM">I reviewed each case — {{ 'Approve' if decision == 'APPROVE' else 'Reject' }} all {{ cases|length }}</button>
+<a href="{{ url_for('admin_list') }}">Cancel</a>
+</form>
+{% endblock %}

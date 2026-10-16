@@ -15,6 +15,14 @@ The Director’s note uses “Seva Setu” and “Guruvanchal”; the repository
 - **Make errors recoverable.** Explain missing or invalid information in plain language, preserve progress where safe, and offer a clear next step.
 - **Test outcomes in the system of record.** A successful chat response is not proof of success; verify the portal and database state.
 
+## Admin filtering iteration
+
+The first filtering pass stays inside the current portal and application model. It is a read-only, admin-session-protected GET view with combined filters for existing status, exact application number, partial applicant name, exact 10-digit mobile, configured block, partial village, submitted date range, and age-proof presence. Results use a fixed page size, stable allowlisted sorting, masked mobile display, and the existing protected detail/document routes.
+
+Every filter is validated server-side and SQL values are parameterized. Status, block, and sort choices are allowlisted; invalid date ranges and malformed exact mobile searches fail closed. Filtering does not change case state, infer eligibility, bypass case review, or weaken the reason and audit requirements for decisions. Document category and age remain reviewer clues on the detail page; they are not treated as verified evidence or automatic outcomes.
+
+Defer new officer/supervisor/auditor roles, block assignments in the portal, `UNDER_REVIEW` or `CORRECTION_REQUIRED` statuses, correction notifications, scheme-rule assessments, duplicate/fraud flags, saved views, and statistics until the data model, policy, and authorization rules are defined. Do not expose full bank numbers in queue results. See the pending admin filter scenarios in `EVAL-PLAN.md` before treating this iteration as verified.
+
 ## Phases and deliverables
 
 ### 1. Understand the portal and establish a safe baseline
@@ -130,7 +138,9 @@ The review is a checkpoint, not a second approval gate for routine implementatio
 - **Phase 4 - implementation complete; browser upload adapter evaluated locally and verified on the VPS.** `app/citizen_mcp.py` exposes the citizen Streamable HTTP endpoint with portal OAuth discovery, audience/role/scope checks, applicant-owned status, the three-block restriction, uploads, explicit submission confirmation, and shared portal validation/create/withdraw/audit logic. A one-use, 15-minute upload link lets MCP clients without multipart upload tools send the file directly through a browser page. The citizen MCP also presents a short-lived confirm/decline page that must be explicitly accepted before submission. User confirmed the summary is clear and prefers read-aloud where supported; actual Tamil/English and voice comprehension remain part of conversational evaluation. The new upload route returned HTTPS 200 on the hosted citizen service; authenticated ChatGPT interaction remains to be verified.
 - **Phase 5 - implementation complete; technical decisions verified in Phase 6.** `app/officer_mcp.py` provides the separate officer endpoint, assigned-block queue and case access, masked data, reviewed-case requirement, and approve/reject with a required reason. The 2026-10-13 synthetic evaluation confirmed approval, rejection, repeat-decision refusal, masked data, audit actor/reason, and out-of-scope block denial.
 - **Phase 6 - protocol/integration evaluation passed; conversational review remains.** `app/scripts/eval_phase6.py` uses the official MCP Python SDK 2.x Streamable HTTP client. The 2026-10-14 run passed 20 synthetic checks, including explicit browser confirm/decline, duplicate prevention, invalid inputs, wrong-role and cross-citizen isolation, closed-window shared validation, officer decisions and block isolation, both portal/MCP visibility directions, and exact portal/database/audit results. Results are in `EVAL-RESULTS.json`, the public-safe dashboard summary is in `app/eval_results_public.json`, and run procedure/limits are in `EVAL-RUNBOOK.md`. The first rerun exposed missing browser consent in two evaluator scenarios; the runner was corrected and the complete rerun passed. No seed applicant rows were read. Tamil/English LLM conversation quality and voice read-aloud were not tested by this SDK runner.
-- **Phase 7 - hosted build verified; authenticated end-to-end acceptance and repository handoff remain in progress.** The user reports all Compose services running on the Hostinger KVM 1 VPS, with loopback bindings for ports 18000-18002. The user verified all three subdomains resolve to `187.127.189.10`; portal, eval dashboard, authorization-server metadata, and both protected-resource metadata endpoints return HTTPS 200. A fresh external check confirms the citizen `/upload-form` page returns 200 and the public dashboard includes `CIT-UPLOAD-01`; direct unauthenticated MCP access returns 401 as expected. The current public endpoints and four form values are listed in `SUBMISSION-CHECKLIST.md`. Authenticated OAuth from Claude/ChatGPT, citizen submission, officer review/decision, portal/audit confirmation, and restart persistence on the VPS remain to be demonstrated against the current build. The hosted dashboard was last verified with 19 redacted synthetic checks; the current local dashboard serves the updated 20-check report. The local working copy excludes operational `seed/seed.sql`; commit `e82719b` contains the current reviewed source and `origin` now points to `https://github.com/Bhala003/sewasetu-assistant.git`. Remote availability and push are unverified. The existing `sewasetu-assistant.zip` contains a sanitized historical `.git` clone and predates current updates.
+- **Phase 7 - hosted build verified; authenticated end-to-end acceptance and repository handoff remain in progress.** The user reports all Compose services running on the Hostinger KVM 1 VPS, with loopback bindings for ports 18000-18002. The user verified all three subdomains resolve to `187.127.189.10`; portal, eval dashboard, authorization-server metadata, and both protected-resource metadata endpoints return HTTPS 200. A fresh external check confirms the citizen `/upload-form` page returns 200 and the public dashboard includes `CIT-UPLOAD-01`; direct unauthenticated MCP access returns 401 as expected. The current public endpoints and four form values are listed in `SUBMISSION-CHECKLIST.md`. Authenticated OAuth from Claude/ChatGPT, citizen submission, officer review/decision, portal/audit confirmation, and restart persistence on the VPS remain to be demonstrated against the current build. The hosted dashboard was last verified with 19 redacted synthetic checks; the current local dashboard serves the updated 20-check report. The development checkout tracks `seed/seed.sql` in its baseline history despite the ignore rule; its remote was removed to prevent accidental publication. Do not push commits `e82719b` or `ef9b63b`. The previous `sewasetu-assistant.zip` has a seed-free Git history but predates the current updates. The new `sewasetu-assistant-sanitized.zip` retains that safe nine-commit history with the current source and was verified to contain no seed or production environment file. The GitHub repository, push, VPS deployment, and live acceptance remain pending.
+- **2026-10-15 Phase 7 execution update:** The `bulk-age-document` ZIP was extracted into a separate release directory. The existing `.env.production` was copied with mode 0600, Compose configuration validated under project `sewasetu`, and an 11 MB database dump was saved at `/root/sewasetu-before-bulk-age-20261015.dump`. All six application services were shown `Up`; the portal returned local HTTP 200, and the portal plus citizen/officer protected-resource metadata returned public HTTPS 200. Bundled Caddy failed to bind port 80 because the existing host proxy owns it; this did not stop the application services or public routes. The next ZIP adds a Compose profile so Caddy is opt-in in host-proxy mode. The admin-filtering ZIP has been reviewed and prepared, but transfer/deployment and its acceptance checks are still pending. The current hosted dashboard content has not yet been fetched after this deployment. Git remains deferred per the user's earlier explicit choice; no push occurred.
+- **2026-10-15 public endpoint recheck:** Read-only external HTTPS checks returned 200 for `https://pension.moclo.in/`, the evaluation dashboard, and both citizen/officer protected-resource metadata endpoints. Direct unauthenticated requests to both `/mcp` endpoints returned 401, the expected OAuth challenge. The live dashboard rendered 20/20 synthetic protocol/integration checks dated 2026-10-14. These results verify endpoint availability and the public report only; they do not verify authenticated client flows or the pending admin-filtering scenarios.
 - **Phase 8 - reviewed; submission materials drafted.** `DESIGN-NOTE.md`, `LOOM-SCRIPT.md`, and `SUBMISSION-CHECKLIST.md` are ready for human review. The Loom recording, ChatGPT citizen/officer walkthrough, private repository creation, and final credential handoff remain incomplete.
 
 ### Phase 7 review — repeatable Git deployment (2026-10-14)
@@ -146,13 +156,38 @@ The review is a checkpoint, not a second approval gate for routine implementatio
   `DEPLOYMENT.md` documents read-only deploy-key setup, a separate initial Git
   checkout, and the production environment file handoff.
 - **Progress since review:** The 2026-10-14 synthetic evaluation passed 20/20.
-  Commit `e82719b` now contains the reviewed implementation and evaluation
-  results, and `origin` is configured for the intended private repo. A remote
-  lookup did not produce a conclusive result; no push was made.
-- **Acceptance still pending:** Verify the private repo is available, push
-  `main`, install the read-only deploy key, then pull and run the update script
-  on the VPS. Verify service health and all four public URLs. The script and
-  new hosted build have not yet been run or verified.
+  The original development history was found to track `seed/seed.sql`; its
+  remote was removed, and no push was made. The earlier ZIP's Git history was
+  checked by path only and contains no seed path; the updated release package
+  preserves its nine-commit history and adds the current source. The seed file
+  itself was not opened.
+- **Acceptance still pending:** Confirm the private repo is available, push
+  only the sanitized snapshot, install the read-only deploy key, pull and run
+  the update script on the VPS, and verify service health and all four public
+  URLs. The new hosted build is not verified.
+
+### Phase 7 review — ZIP roll-forward and admin filtering (2026-10-15)
+
+- **Scope:** Deploy the reviewed admin-filtering iteration together with the
+  current document-review, age/document hint, and confirmed bulk-decision
+  changes. Preserve the existing Hostinger deployment and the four public
+  submission endpoints.
+- **User-directed deployment method:** The user explicitly set aside Git
+  deployment and chose ZIP/SCP. This supersedes the 2026-10-14 Git deployment
+  proposal for this release; no Git push is authorized by this phase review.
+- **Security and continuity gates:** Build in a separate release directory;
+  reuse the existing `.env.production` with mode 0600; keep Compose project
+  name `sewasetu`; take a fresh database dump before `up`; do not remove or
+  recreate database/upload volumes; retain host Nginx on ports 80/443; omit
+  bundled Caddy from host-proxy deployments.
+- **Acceptance checks:** Compose configuration is valid; application services
+  are healthy; portal and both protected-resource metadata endpoints return
+  HTTPS 200; dashboard is reachable and accurately reflects only completed
+  evaluations; unauthenticated MCP calls continue to require OAuth. Admin
+  filtering checks remain pending until run against synthetic records.
+- **Release candidate:** `sewasetu-vps-release-2026-10-15-admin-filtering.zip`.
+- **Status:** Review complete; candidate prepared. Deployment and public
+  acceptance checks are the next Phase 7 execution steps.
 
 ### 2026-10-14 compatibility finding
 

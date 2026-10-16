@@ -2,12 +2,14 @@
 import asyncio
 import base64
 import binascii
+import hashlib
 import json
 import os
 import re
+import secrets
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import urlparse
 
@@ -204,20 +206,107 @@ async def get_case_for_review(application_no: str, ctx: Context) -> dict[str, An
     masked_mobile = "••••" + str(row[3])[-4:]
     masked_bank = "••••" + str(row[10])[-4:] if row[10] else None
     age = portal.age_on(row[4], portal.now_ist().date()) if row[4] else None
+    age_eligible = age is not None and age >= portal.MIN_AGE
+    document_type = portal.classify_age_proof_document(row[16])
     return {
         "application_no": row[1], "applicant_name": row[2], "mobile_masked": masked_mobile,
         "date_of_birth": row[4].isoformat() if row[4] else None, "age_years": age,
+        "age_eligible": age_eligible, "minimum_age": portal.MIN_AGE,
+        "age_eligibility_note": "Calculated from the entered date of birth as of today; this checks only the minimum-age rule and is not a full eligibility decision.",
         "gender": row[5], "marital_status": row[6], "husband_name": row[7],
         "village": row[8], "block": row[9], "status": row[12],
         "submitted_at": row[13].isoformat() if row[13] else None,
         "days_waiting": max(0, (datetime.now() - row[13]).days) if row[13] else None,
         "bank_account_masked": masked_bank, "ifsc": row[11],
         "age_proof_uploaded": bool(row[16]),
+        "detected_document_type": document_type,
+        "document_type_note": "Local OCR category clue only; inspect the original in the authenticated portal. It does not verify document authenticity or prove age.",
         "portal_case_url": f"{public_base}/admin/application/{row[0]}",
+        "portal_document_url": f"{public_base}/admin/application/{row[0]}/document" if row[16] else None,
+        "document_review_instructions": (
+            "Open the document link in a browser signed into the officer portal to inspect the original file. "
+            "Document bytes remain in the portal and are not returned to this assistant."
+            if row[16] else "No age-proof document is recorded for this application."
+        ),
         "audit_history": [{"action": a[0], "actor": _masked_audit_actor(a[1]), "reason": a[2],
                            "at": a[3].isoformat() if a[3] else None} for a in audit],
         "review_expires_in_seconds": REVIEW_TTL,
     }
+
+
+@server.tool()
+def prepare_bulk_decision(application_numbers: list[str], decision: Literal["APPROVE", "REJECT"],
+                          reason: str, ctx: Context) -> dict[str, Any]:
+    """Prepare an exact, reviewed batch for explicit confirmation in the portal."""
+    subject, username = _actor(ctx)
+    numbers = [str(number).strip() for number in application_numbers]
+    if not 2 <= len(numbers) <= 10:
+        _tool_error("BULK_SIZE_INVALID", "Select between 2 and 10 exact application numbers.")
+    if len(numbers) != len(set(numbers)):
+        _tool_error("DUPLICATE_APPLICATION", "Each application number may appear only once.")
+    if any(not re.fullmatch(r"SSP\d{8}", number) for number in numbers):
+        _tool_error("VALIDATION_FAILED", "Enter exact application numbers in the portal format.")
+    reason = (reason or "").strip()
+    if not reason:
+        _tool_error("REASON_REQUIRED", "A reason is required and will be recorded for each case.")
+    if len(reason) > 500:
+        _tool_error("VALIDATION_FAILED", "The shared decision reason must be 500 characters or fewer.")
+    now_epoch = time.time()
+    not_reviewed = [number for number in numbers
+                    if not _REVIEWED.get((subject, number))
+                    or _REVIEWED[(subject, number)]["expires"] <= now_epoch]
+    if not_reviewed:
+        _tool_error("CASE_REVIEW_REQUIRED",
+                    "Inspect every selected case first with get_case_for_review.",
+                    applications=not_reviewed)
+
+    conn = portal.get_db()
+    cur = conn.cursor()
+    try:
+        portal.ensure_bulk_decision_table(cur)
+        cur.execute("SELECT application_no, block, status FROM applications "
+                    "WHERE application_no = ANY(%s)", (numbers,))
+        rows = cur.fetchall()
+        if len(rows) != len(numbers):
+            _tool_error("APPLICATION_NOT_FOUND", "One or more selected applications were not found.")
+        by_number = {row[0]: row for row in rows}
+        out_of_scope = [number for number in numbers
+                        if by_number[number][1] not in ASSIGNED_BLOCKS]
+        if out_of_scope:
+            _tool_error("BLOCK_OUT_OF_SCOPE", "Some selected applications are outside this officer's assignment.",
+                        applications=out_of_scope)
+        not_pending = [number for number in numbers if by_number[number][2] != "PENDING"]
+        if not_pending:
+            _tool_error("NOT_PENDING", "Every selected case must still be pending.",
+                        applications=not_pending)
+
+        token = secrets.token_urlsafe(32)
+        request_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        now = portal.now_ist().replace(tzinfo=None)
+        expires_at = now + timedelta(minutes=10)
+        cur.execute("INSERT INTO officer_bulk_decisions "
+                    "(request_hash, officer_username, officer_subject, decision, reason, "
+                    "application_numbers, assigned_blocks, created_at, expires_at) "
+                    "VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s)",
+                    (request_hash, username, subject, decision, reason,
+                     json.dumps(numbers), json.dumps(sorted(ASSIGNED_BLOCKS)), now, expires_at))
+        conn.commit()
+        public_base = os.environ.get("PUBLIC_BASE_URL", ISSUER).rstrip("/")
+        return {
+            "prepared": True,
+            "decision": decision,
+            "case_count": len(numbers),
+            "application_numbers": numbers,
+            "reason_recorded_for_each_case": reason,
+            "confirmation_url": f"{public_base}/admin/bulk-decision/{token}",
+            "expires_in_seconds": 600,
+            "instructions": "No case has been changed. The assigned officer must open the portal link, inspect each case and proof document, check every case, and confirm the batch there. The complete batch is applied atomically or not at all.",
+        }
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close(); conn.close()
 
 
 @server.tool()

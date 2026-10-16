@@ -252,13 +252,21 @@ Sonari, Rajapara, and Borgaon only.
 | Tool | Input | Result and invariants |
 |---|---|---|
 | `list_pending_cases` | Optional assigned block or exact application number, bounded page size, opaque cursor | Lists only `PENDING` records in the officer's configured blocks. Rejects unsupported blocks; never widens scope when a filter is omitted. Returns queue-safe identifiers and minimal case fields. |
-| `get_case_for_review` | Application number | Returns a case only if it is in an assigned block and still pending. Includes name, age/DOB, address, household details, masked mobile, masked bank account (last four digits), IFSC, document-present flag, a browser portal detail URL, and relevant audit history; applicant mobile numbers in audit actors are masked too. Document bytes/path and full bank number are not returned. The verified officer subject receives a 15-minute review marker. |
+| `get_case_for_review` | Application number | Returns a case only if it is in an assigned block and still pending. Includes name, DOB, age calculated as of today, whether that age meets the configured minimum-age rule, address, household details, masked mobile, masked bank account (last four digits), IFSC, document-present flag, locally OCR-detected document category (Aadhaar/PAN/Voter ID/Passport when recognized), browser links to the portal case and authenticated document viewer, and relevant audit history; applicant mobile numbers in audit actors are masked too. Age is based only on entered DOB and is not a full eligibility decision. Document category is an unverified clue; OCR text, document bytes/path, and full bank number are not returned. The verified officer subject receives a 15-minute review marker. |
+| `prepare_bulk_decision` | 2–10 exact application numbers, one decision, one reason | Requires every selected case to have a current review marker from `get_case_for_review`, be pending, and belong to an assigned block. Returns a 10-minute portal confirmation URL and makes no case changes. The authenticated officer reviews each case/document and confirms all selected cases in the portal; server-side validation applies the entire batch atomically or applies none. Each case receives its own decision audit event with the officer and shared reason. |
 | `decide_case` | Application number, `APPROVE` or `REJECT`, non-empty reason | Requires a current review marker created by `get_case_for_review`, explicit decision, and recorded free-text reason. Rechecks block assignment and `PENDING` status in the same transaction as the update. Calls the shared portal decision service, sets decision time/actor, and writes an audit entry. It cannot overwrite an earlier decision. |
 
 The officer MCP's masked representation is a privacy boundary for AI responses;
 it does not change the portal's existing officer view or application record.
 An officer who needs the full account number or document contents uses the
-portal case URL and the existing officer login. Mobile is masked in MCP output.
+portal through the supplied browser links and existing officer login. The
+document viewer requires an officer portal session, serves only files inside
+the configured upload directory with an accepted file extension, and streams
+the original file inline. The MCP never returns document bytes or local paths.
+The portal runs bounded local OCR on supported age-proof uploads and displays
+only a detected category label. It does not retain or expose OCR text or ID
+numbers; officers must inspect the original document before making a decision.
+Mobile is masked in MCP output.
 No new
 OTP or bank-number reveal flow is part of this prototype.
 

@@ -14,6 +14,9 @@ import re
 import random
 import hashlib
 import configparser
+from pathlib import Path
+from functools import lru_cache
+import warnings
 from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
 
@@ -26,6 +29,9 @@ def now_ist():
 
 import requests
 import psycopg2
+import pymupdf
+import pytesseract
+from PIL import Image, ImageOps
 from flask import (Flask, request, session, redirect, url_for, render_template,
                    flash, send_file, abort)
 from fpdf import FPDF
@@ -79,6 +85,25 @@ def get_db():
         user=os.environ.get("POSTGRES_USER", config.get("database", "user")),
         password=os.environ.get("POSTGRES_PASSWORD", config.get("database", "password")),
     )
+
+
+def ensure_bulk_decision_table(cur):
+    """Install the additive bulk-review table on existing demo databases."""
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS officer_bulk_decisions (
+            request_hash CHAR(64) PRIMARY KEY,
+            officer_username VARCHAR(50) NOT NULL,
+            officer_subject VARCHAR(80) NOT NULL,
+            decision VARCHAR(10) NOT NULL CHECK (decision IN ('APPROVE', 'REJECT')),
+            reason VARCHAR(1000) NOT NULL,
+            application_numbers JSONB NOT NULL,
+            assigned_blocks JSONB NOT NULL,
+            created_at TIMESTAMP NOT NULL,
+            expires_at TIMESTAMP NOT NULL,
+            confirmed_at TIMESTAMP,
+            executed_at TIMESTAMP
+        )
+    """)
 
 
 def sanitize(value, maxlen=100):
@@ -146,6 +171,77 @@ def parse_dob(raw):
 
 def age_on(dob, on):
     return on.year - dob.year - ((on.month, on.day) < (dob.month, dob.day))
+
+
+def age_proof_type_from_text(text):
+    """Return a conservative category label; never return OCR text or ID values."""
+    normalized = re.sub(r"[^A-Z0-9<>']+", " ", (text or "").upper())
+    patterns = {
+        "Aadhaar Card": r"\bAADHAAR\b|\bAADHAR\b|\bUIDAI\b|UNIQUE IDENTIFICATION AUTHORITY",
+        "PAN Card": r"PERMANENT ACCOUNT NUMBER|\bPAN CARD\b|INCOME TAX DEPARTMENT",
+        "Voter ID (EPIC)": r"ELECTOR'?S? PHOTO IDENTITY CARD|\bVOTER ID\b|\bEPIC(?: NO| NUMBER)?\b|ELECTION COMMISSION OF INDIA",
+        "Passport": r"\bPASSPORT\b|P<IND",
+    }
+    matches = [label for label, pattern in patterns.items()
+               if re.search(pattern, normalized)]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        return "Unclear — more than one document label detected"
+    return "Not identified automatically"
+
+
+@lru_cache(maxsize=256)
+def _classify_age_proof_cached(path_string, mtime_ns, file_size):
+    """Run bounded local OCR and cache only the resulting category label."""
+    path = Path(path_string)
+    extracted_text = []
+    try:
+        # Keep untrusted uploads from consuming excessive memory or CPU.
+        if file_size > 15 * 1024 * 1024:
+            return "Could not identify automatically"
+        if path.suffix.lower() == ".pdf":
+            with pymupdf.open(path) as document:
+                if document.is_encrypted or document.page_count == 0:
+                    return "Not identified automatically"
+                for page in list(document)[:2]:
+                    extracted_text.append(page.get_text("text"))
+                    bounds = page.rect
+                    scale = min(1.5, 2400 / max(bounds.width, bounds.height, 1))
+                    pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+                    image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
+                    extracted_text.append(pytesseract.image_to_string(
+                        image, lang="eng", config="--psm 6", timeout=6))
+        else:
+            Image.MAX_IMAGE_PIXELS = 20_000_000
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", Image.DecompressionBombWarning)
+                with Image.open(path) as source:
+                    image = ImageOps.exif_transpose(source).convert("RGB")
+                    image.thumbnail((2400, 2400))
+                    extracted_text.append(pytesseract.image_to_string(
+                        image, lang="eng", config="--psm 6", timeout=6))
+    except Exception:
+        # OCR/rendering failures are an unknown category, never a decision failure.
+        app.logger.info("local age-proof type detection could not read a document")
+        return "Could not identify automatically"
+    return age_proof_type_from_text(" ".join(extracted_text))
+
+
+def classify_age_proof_document(doc_path):
+    """Classify only a supported file stored under the configured upload root."""
+    if not doc_path:
+        return "No document uploaded"
+    try:
+        root = Path(UPLOAD_DIR).resolve()
+        path = Path(doc_path).resolve()
+        path.relative_to(root)
+        if path.suffix.lower() not in {".pdf", ".jpg", ".jpeg", ".png"} or not path.is_file():
+            return "Document unavailable"
+        stat = path.stat()
+        return _classify_age_proof_cached(str(path), stat.st_mtime_ns, stat.st_size)
+    except (OSError, ValueError):
+        return "Document unavailable"
 
 
 def validate_application(data, doc_path):
@@ -654,24 +750,117 @@ def admin_dashboard():
 def admin_list():
     if not session.get("admin"):
         return redirect(url_for("admin_login"))
-    status = request.args.get("status", "PENDING")
+    allowed_statuses = {"PENDING", "APPROVED", "REJECTED", "DEEMED_APPROVED", "WITHDRAWN"}
+    status = request.args.get("status", "PENDING").strip().upper()
+    if status not in allowed_statuses | {"ALL"}:
+        abort(400, description="Choose a valid application status.")
+    application_no = request.args.get("application_no", "").strip()[:30].upper()
+    applicant_name = request.args.get("applicant_name", "").strip()[:80]
     mobile = request.args.get("mobile", "").strip()
-    page = int(request.args.get("page", 1))
+    if mobile and not re.fullmatch(r"\d{10}", mobile):
+        abort(400, description="Enter a 10-digit mobile number for an exact search.")
+    block = request.args.get("block", "").strip()
+    if block and block not in BLOCKS:
+        abort(400, description="Choose a block from the list.")
+    village = request.args.get("village", "").strip()[:80]
+    submitted_from = request.args.get("submitted_from", "").strip()
+    submitted_to = request.args.get("submitted_to", "").strip()
+    document_state = request.args.get("document_state", "ALL").strip().upper()
+    if document_state not in {"ALL", "UPLOADED", "MISSING"}:
+        abort(400, description="Choose a valid document filter.")
+    sort = request.args.get("sort", "OLDEST").strip().upper()
+    sort_options = {
+        "OLDEST": "submitted_at ASC, id ASC",
+        "NEWEST": "submitted_at DESC, id DESC",
+        "NAME_ASC": "applicant_name ASC, id ASC",
+        "NAME_DESC": "applicant_name DESC, id DESC",
+    }
+    if sort not in sort_options:
+        abort(400, description="Choose a valid sort order.")
+    try:
+        page = max(1, int(request.args.get("page", "1")))
+    except ValueError:
+        abort(400, description="Page must be a positive number.")
+
+    def parse_filter_date(value):
+        if not value:
+            return None
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            abort(400, description="Enter dates in YYYY-MM-DD format.")
+        try:
+            return datetime.strptime(value, "%Y-%m-%d").date()
+        except ValueError:
+            abort(400, description="Enter dates in YYYY-MM-DD format.")
+
+    date_from = parse_filter_date(submitted_from)
+    date_to = parse_filter_date(submitted_to)
+    if date_from and date_to and date_from > date_to:
+        abort(400, description="The start date must not be after the end date.")
+
+    where = []
+    params = []
+    if status != "ALL":
+        where.append("status = %s")
+        params.append(status)
+    if application_no:
+        where.append("application_no = %s")
+        params.append(application_no)
+    if applicant_name:
+        where.append("position(lower(%s) in lower(applicant_name)) > 0")
+        params.append(applicant_name)
+    if mobile:
+        where.append("mobile = %s")
+        params.append(mobile)
+    if block:
+        where.append("block = %s")
+        params.append(block)
+    if village:
+        where.append("position(lower(%s) in lower(village)) > 0")
+        params.append(village)
+    if date_from:
+        where.append("submitted_at >= %s")
+        params.append(date_from)
+    if date_to:
+        where.append("submitted_at < %s")
+        params.append(date_to + timedelta(days=1))
+    if document_state == "UPLOADED":
+        where.append("doc_path IS NOT NULL AND doc_path <> ''")
+    elif document_state == "MISSING":
+        where.append("(doc_path IS NULL OR doc_path = '')")
+    where_sql = " WHERE " + " AND ".join(where) if where else ""
+
     conn = get_db()
     cur = conn.cursor()
-    if mobile:
-        cur.execute("SELECT id, application_no, applicant_name, mobile, block, status, "
-                    "submitted_at FROM applications WHERE mobile = %s ORDER BY submitted_at ASC",
-                    (mobile,))
-        status = "mobile %s" % mobile
-    else:
-        cur.execute("SELECT id, application_no, applicant_name, mobile, block, status, "
-                    "submitted_at FROM applications WHERE status = %s "
-                    "ORDER BY submitted_at ASC LIMIT 50 OFFSET %s",
-                    (status, (page - 1) * 50))
-    rows = cur.fetchall()
+    cur.execute("SELECT count(*) FROM applications" + where_sql, params)
+    total_count = cur.fetchone()[0]
+    page_size = 50
+    page_count = (total_count + page_size - 1) // page_size
+    page = min(page, max(page_count, 1))
+    cur.execute("SELECT id, application_no, applicant_name, mobile, block, village, status, "
+                "submitted_at, doc_path FROM applications" + where_sql +
+                " ORDER BY " + sort_options[sort] + " LIMIT %s OFFSET %s",
+                params + [page_size, (page - 1) * page_size])
+    fetched = cur.fetchall()
     cur.close(); conn.close()
-    return render_template("admin_list.html", rows=rows, status=status, page=page, mobile=mobile)
+    rows = [{
+        "id": row[0], "application_no": row[1], "applicant_name": row[2],
+        "mobile_masked": "••••" + str(row[3])[-4:] if row[3] else "—",
+        "block": row[4], "village": row[5], "status": row[6],
+        "submitted_at": row[7], "document_present": bool(row[8]),
+    } for row in fetched]
+    filter_args = {
+        "status": status, "application_no": application_no,
+        "applicant_name": applicant_name, "mobile": mobile, "block": block,
+        "village": village, "submitted_from": submitted_from,
+        "submitted_to": submitted_to, "document_state": document_state,
+        "sort": sort,
+    }
+    previous_url = url_for("admin_list", **filter_args, page=page - 1) if page > 1 else None
+    next_url = url_for("admin_list", **filter_args, page=page + 1) if page < page_count else None
+    return render_template("admin_list.html", rows=rows, status=status, page=page,
+                           page_count=page_count, page_size=page_size,
+                           total_count=total_count, filters=filter_args,
+                           previous_url=previous_url, next_url=next_url, blocks=BLOCKS)
 
 
 @app.route("/admin/application/<int:app_id>")
@@ -692,7 +881,156 @@ def admin_view(app_id):
                 "WHERE application_id = %s ORDER BY at ASC", (app_id,))
     audit = cur.fetchall()
     cur.close(); conn.close()
-    return render_template("admin_view.html", a=row, app_id=app_id, audit=audit)
+    age_years = age_on(row[3], now_ist().date()) if row[3] else None
+    age_eligible = age_years is not None and age_years >= MIN_AGE
+    document_type = classify_age_proof_document(row[10])
+    return render_template("admin_view.html", a=row, app_id=app_id, audit=audit,
+                           age_years=age_years, age_eligible=age_eligible,
+                           minimum_age=MIN_AGE, document_type=document_type)
+
+
+@app.route("/admin/application/<int:app_id>/document")
+def admin_application_document(app_id):
+    """Serve an application's uploaded proof only to a signed-in officer."""
+    if not session.get("admin"):
+        return redirect(url_for("admin_login"))
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("SELECT doc_path FROM applications WHERE id = %s", (app_id,))
+    row = cur.fetchone()
+    cur.close(); conn.close()
+    if not row or not row[0]:
+        abort(404)
+
+    upload_root = Path(UPLOAD_DIR).resolve()
+    document_path = Path(row[0]).resolve()
+    try:
+        document_path.relative_to(upload_root)
+    except ValueError:
+        app.logger.warning("refusing document outside upload directory for application id=%s", app_id)
+        abort(404)
+    if not document_path.is_file():
+        abort(404)
+
+    content_types = {
+        ".pdf": "application/pdf",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+    }
+    mimetype = content_types.get(document_path.suffix.lower())
+    if not mimetype:
+        abort(404)
+    response = send_file(document_path, mimetype=mimetype, as_attachment=False,
+                         download_name=document_path.name, conditional=True)
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
+    return response
+
+
+def _bulk_decision_request(cur, request_hash):
+    cur.execute("SELECT officer_username, officer_subject, decision, reason, "
+                "application_numbers, assigned_blocks, created_at, expires_at, "
+                "confirmed_at, executed_at FROM officer_bulk_decisions "
+                "WHERE request_hash = %s", (request_hash,))
+    return cur.fetchone()
+
+
+def _render_bulk_decision(request_hash, bulk_request, message=None):
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("SELECT id, application_no, applicant_name, dob, village, block, doc_path, status "
+                "FROM applications WHERE application_no = ANY(%s) AND block = ANY(%s) "
+                "ORDER BY submitted_at, id",
+                (bulk_request[4], bulk_request[5]))
+    cases = cur.fetchall()
+    cur.close(); conn.close()
+    if len(cases) != len(bulk_request[4]) or any(row[7] != "PENDING" for row in cases):
+        abort(409, description="One or more selected applications are no longer pending or in scope.")
+    return render_template("admin_bulk_decision.html", cases=cases,
+                           request_hash=request_hash, decision=bulk_request[2],
+                           reason=bulk_request[3], expires_at=bulk_request[7], message=message)
+
+
+@app.route("/admin/bulk-decision/<token>", methods=["GET", "POST"])
+def admin_bulk_decision(token):
+    """Show and explicitly confirm a short-lived, exact-list bulk decision."""
+    if not session.get("admin"):
+        return redirect(url_for("admin_login"))
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,100}", token):
+        abort(404)
+    request_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    conn = get_db()
+    cur = conn.cursor()
+    ensure_bulk_decision_table(cur)
+    bulk_request = _bulk_decision_request(cur, request_hash)
+    cur.close(); conn.close()
+    if not bulk_request:
+        abort(404)
+    if session.get("admin_user") != bulk_request[0]:
+        abort(403)
+    if bulk_request[9] is not None:
+        return render_template("admin_bulk_decision_result.html", decision=bulk_request[2],
+                               reason=bulk_request[3], application_numbers=bulk_request[4],
+                               officer=bulk_request[0], executed_at=bulk_request[9])
+    if bulk_request[7] < datetime.now():
+        abort(410, description="This bulk review link has expired. Ask the officer assistant to prepare it again.")
+    if request.method == "GET":
+        return _render_bulk_decision(request_hash, bulk_request)
+
+    submitted = request.form.getlist("reviewed_application")
+    expected = [str(number) for number in bulk_request[4]]
+    if sorted(submitted) != sorted(expected) or len(submitted) != len(set(submitted)):
+        return _render_bulk_decision(
+            request_hash, bulk_request,
+            "Review and check every selected case before confirming this batch.")
+    if request.form.get("confirm") != "CONFIRM":
+        return _render_bulk_decision(request_hash, bulk_request,
+                                     "Confirm the exact batch action to continue.")
+
+    new_status = "APPROVED" if bulk_request[2] == "APPROVE" else "REJECTED"
+    conn = get_db()
+    cur = conn.cursor()
+    try:
+        ensure_bulk_decision_table(cur)
+        current_request = _bulk_decision_request(cur, request_hash)
+        if (not current_request or current_request[0] != session.get("admin_user")
+                or current_request[9] is not None or current_request[7] < datetime.now()):
+            conn.rollback()
+            abort(409, description="This review request expired or was already used.")
+        cur.execute("SELECT id, application_no, status, block FROM applications "
+                    "WHERE application_no = ANY(%s) ORDER BY id FOR UPDATE",
+                    (current_request[4],))
+        rows = cur.fetchall()
+        assigned_blocks = set(current_request[5])
+        if (len(rows) != len(current_request[4])
+                or any(row[2] != "PENDING" or row[3] not in assigned_blocks for row in rows)):
+            conn.rollback()
+            abort(409, description="A selected case is no longer pending or in the officer's assignment.")
+        results = []
+        for app_id, app_no, _status, _block in rows:
+            result = decide_pending_application(cur, app_id, new_status,
+                                                current_request[0], current_request[3])
+            if not result:
+                conn.rollback()
+                abort(409, description="A case changed while the batch was being applied; no decisions were saved.")
+            results.append(result[0])
+        cur.execute("UPDATE officer_bulk_decisions SET confirmed_at = %s, executed_at = %s "
+                    "WHERE request_hash = %s AND executed_at IS NULL",
+                    (datetime.now(), datetime.now(), request_hash))
+        if cur.rowcount != 1:
+            conn.rollback()
+            abort(409, description="This bulk request has already been used.")
+        conn.commit()
+        return render_template("admin_bulk_decision_result.html", decision=current_request[2],
+                               reason=current_request[3], application_numbers=results,
+                               officer=current_request[0], executed_at=datetime.now())
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close(); conn.close()
 
 
 def _admin_decide(app_id, new_status, note):

@@ -98,6 +98,22 @@ CREATE TABLE IF NOT EXISTS oauth_refresh_tokens (   -- one row per sign-in; expi
     expires_at TIMESTAMP,
     revoked_at TIMESTAMP
 );
+-- Short-lived, exact-list batch decisions prepared by the officer MCP and
+-- applied only after an authenticated officer confirms each case in the portal.
+CREATE TABLE IF NOT EXISTS officer_bulk_decisions (
+    request_hash CHAR(64) PRIMARY KEY,
+    officer_username VARCHAR(50) NOT NULL,
+    officer_subject VARCHAR(80) NOT NULL,
+    decision VARCHAR(10) NOT NULL CHECK (decision IN ('APPROVE', 'REJECT')),
+    reason VARCHAR(1000) NOT NULL,
+    application_numbers JSONB NOT NULL,
+    assigned_blocks JSONB NOT NULL,
+    created_at TIMESTAMP NOT NULL,
+    expires_at TIMESTAMP NOT NULL,
+    confirmed_at TIMESTAMP,
+    executed_at TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS oauth_program_tokens (     -- admin-issued, long-lived, for unattended use
     id         SERIAL PRIMARY KEY,
     jti        VARCHAR(32) UNIQUE,
