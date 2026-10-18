@@ -1,11 +1,13 @@
 services:
   db:
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-sewasetu}
       POSTGRES_USER: ${POSTGRES_USER:-sewasetu}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.production}
 
   app:
+    restart: unless-stopped
     ports: !reset []
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-sewasetu}
@@ -19,6 +21,7 @@ services:
       SMS_DEBUG_ADMIN_ONLY: "true"
 
   mcp-citizen:
+    restart: unless-stopped
     ports: !reset []
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-sewasetu}
@@ -30,6 +33,7 @@ services:
       MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
 
   mcp-officer:
+    restart: unless-stopped
     ports: !reset []
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-sewasetu}
@@ -42,10 +46,14 @@ services:
       MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
 
   scheduler:
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-sewasetu}
       POSTGRES_USER: ${POSTGRES_USER:-sewasetu}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.production}
+
+  smsgw:
+    restart: unless-stopped
 
   caddy:
     image: caddy:2

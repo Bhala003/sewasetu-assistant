@@ -224,3 +224,17 @@ unverified.
   portal/database, and rerun the existing negative and officer checks. Update
   the public dashboard only with evidence from the rerun. Human review remains
   necessary for Claude's actual link handoff and older-user comprehension.
+
+### Phase 7 update — VPS reboot recovery and restart policy (2026-10-18)
+
+- The VPS rebooted on 2026-10-16. The production app containers had no restart
+  policy, so they remained stopped while host Nginx continued returning 502.
+  The app exited cleanly and was not marked OOM-killed; the scheduler and SMS
+  gateway exited with code 137.
+- The user restarted the existing `sewasetu` Compose project without rebuilding
+  or removing volumes. All six core containers returned to `Up`; portal and
+  citizen/officer protected-resource metadata returned public HTTPS 200.
+- `docker-compose.prod.yml` now sets `restart: unless-stopped` on db, app,
+  citizen MCP, officer MCP, scheduler, and SMS gateway. This change still needs
+  to be deployed and its resulting container restart policies checked on the
+  VPS. Caddy remains opt-in because host Nginx owns ports 80/443.

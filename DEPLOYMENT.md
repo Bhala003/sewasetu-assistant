@@ -69,6 +69,12 @@ The production override removes the portal and MCP host-port bindings, then the
 host-proxy override binds them to `127.0.0.1:18000` through `18002`. Nginx
 proxies to those loopback addresses. PostgreSQL, uploads, and application logs
 use named Docker volumes. The deemed-approval scheduler remains enabled.
+The production override sets `restart: unless-stopped` for PostgreSQL, the
+portal, both MCP services, the scheduler, and the SMS gateway. Docker will start
+these services again after a VM or Docker daemon restart. A service explicitly
+stopped by an operator remains stopped until it is started again. The bundled
+Caddy service has its own restart policy but stays opt-in when host Nginx owns
+ports 80/443.
 
 For a fresh server, Compose initializes an empty database from `app/schema.sql`.
 The local `seed/seed.sql` contains operational applicant records and is excluded
@@ -164,6 +170,8 @@ update. Never use `docker compose down -v` for this deployment.
   documents or add them to Git.
 - Review `docker compose ps` and service logs after deploy. Logs may contain
   operational identifiers; inspect and redact before sharing.
+- Confirm the production containers have `unless-stopped` restart policies so
+  the app stack returns after a VM reboot. Keep host Nginx as the public proxy.
 - Deploy code updates with the same production Compose command, then verify all
   four public paths again. Keep a rollback image or VM snapshot before updates.
 - The local eval runner writes its raw report under `/tmp` inside the app
