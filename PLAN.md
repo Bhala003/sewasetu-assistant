@@ -238,3 +238,7 @@ unverified.
   citizen MCP, officer MCP, scheduler, and SMS gateway. This change still needs
   to be deployed and its resulting container restart policies checked on the
   VPS. Caddy remains opt-in because host Nginx owns ports 80/443.
+- Added `deploy.sh` for both ZIP releases and Git checkouts. It validates
+  Compose, makes a private pre-deploy database dump when the persistent volume
+  exists, applies the release without removing volumes, and checks local
+  service endpoints and restart policies. Server-side deployment is pending.

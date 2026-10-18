@@ -52,18 +52,26 @@ hosted demo, its OTP console is available only to a signed-in department
 officer. This supports synthetic evaluation; a real public service needs an
 approved SMS provider and operational controls before accepting real applicants.
 
-## Start on the server
+## Deploy a release on the server
 
-From the project directory, run this host-proxy deployment command. It starts
-only the app services; Nginx remains the public listener and bundled Caddy is
-not started:
+Copy the release ZIP to the VPS, extract it into a new release directory, and
+copy the existing `.env.production` into the extracted `sewasetu-vps-release`
+directory with mode `0600`. From that directory, run:
 
 ```sh
-docker compose --env-file .env.production \
-  -f docker-compose.yml -f docker-compose.prod.yml \
-  -f docker-compose.host-proxy.yml \
-  up -d --build db app scheduler smsgw mcp-citizen mcp-officer
+./deploy.sh
 ```
+
+The script validates the production Compose configuration, starts PostgreSQL
+if needed, and saves a private custom-format database dump under
+`/var/backups/sewasetu` whenever the existing `sewasetu_pgdata` volume is
+present. It then builds and starts only the app services, checks the portal,
+evaluation dashboard, and both MCP metadata endpoints on loopback, and confirms
+each core container has the `unless-stopped` restart policy. If a pre-deploy
+backup or endpoint check fails, inspect the message and service status before
+retrying. The script does not remove volumes, change Nginx, or start bundled
+Caddy. Copy database backups off the VPS securely and test restoration before
+relying on them.
 
 The production override removes the portal and MCP host-port bindings, then the
 host-proxy override binds them to `127.0.0.1:18000` through `18002`. Nginx
@@ -135,8 +143,8 @@ ssh-keygen -t ed25519 -C sewasetu-vps-readonly -f /root/.ssh/sewasetu_assistant_
 cat /root/.ssh/sewasetu_assistant_readonly.pub
 ```
 
-For the first Git checkout on the current VPS, retain the ZIP deployment at
-`/root/sewasetu` as a rollback copy. Clone into a separate directory and copy
+For the first Git checkout on the current VPS, retain the existing ZIP release
+as a rollback copy. Clone into a separate directory and copy
 the production environment file without printing its contents:
 
 ```sh
@@ -154,11 +162,11 @@ cd /root/sewasetu-git
 bash deploy/update-vps.sh
 ```
 
-The script refuses to deploy a dirty checkout, fast-forward pulls the current
-branch, validates Compose configuration, rebuilds the application services,
-recreates the app stack, and prints its status. It does not remove volumes.
-Keep the existing Nginx proxy and run the external URL checks below after each
-update. Never use `docker compose down -v` for this deployment.
+The update script refuses to deploy a dirty checkout, fast-forward pulls the
+current branch, then calls `deploy.sh` for the same backup, Compose, restart
+policy, and loopback endpoint checks used by ZIP releases. It does not remove
+volumes. Keep the existing Nginx proxy and run the external URL checks below
+after each update. Never use `docker compose down -v` for this deployment.
 
 ## Backup and operations
 

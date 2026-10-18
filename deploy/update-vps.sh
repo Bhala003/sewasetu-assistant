@@ -21,17 +21,6 @@ if [[ -z "$branch" ]]; then
   exit 1
 fi
 
-compose=(
-  docker compose -p sewasetu
-  --env-file "$ROOT_DIR/.env.production"
-  -f "$ROOT_DIR/docker-compose.yml"
-  -f "$ROOT_DIR/docker-compose.prod.yml"
-  -f "$ROOT_DIR/docker-compose.host-proxy.yml"
-)
-
 GIT_SSH_COMMAND='ssh -i /root/.ssh/sewasetu_assistant_readonly -o IdentitiesOnly=yes' \
   git pull --ff-only origin "$branch"
-"${compose[@]}" config --quiet
-"${compose[@]}" build app scheduler smsgw mcp-citizen mcp-officer
-"${compose[@]}" up -d db app scheduler smsgw mcp-citizen mcp-officer
-"${compose[@]}" ps
+exec "$ROOT_DIR/deploy.sh"
