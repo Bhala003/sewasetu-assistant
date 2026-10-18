@@ -129,10 +129,12 @@ From a network outside the VM, verify:
 
 ## Git-based VPS updates
 
-Use the private `Bhala003/sewasetu-assistant` GitHub repository as the source
-for code updates. Give the VPS a repository-scoped, read-only GitHub deploy key;
-keep its private key on the VPS and add only the `.pub` key in the repository's
-Deploy keys settings. Keep `.env.production` on the VPS and out of Git.
+Use the private `Bhala003/Bharath-Fellowship-application` GitHub repository as
+the source for code updates. Give the VPS a repository-scoped, read-only GitHub
+deploy key; keep its private key on the VPS and add only the `.pub` key in the
+repository's Deploy keys settings. Keep `.env.production` on the VPS and out of
+Git. Git fast-forward pulls preserve the repository's existing commit history;
+they do not squash or rewrite it.
 
 After creating the private GitHub repository, generate the key on the VPS and
 add the displayed public key under the repo's **Settings → Deploy keys**. Leave
@@ -149,7 +151,7 @@ the production environment file without printing its contents:
 
 ```sh
 GIT_SSH_COMMAND='ssh -i /root/.ssh/sewasetu_assistant_readonly -o IdentitiesOnly=yes' \
-  git clone git@github.com:Bhala003/sewasetu-assistant.git /root/sewasetu-git
+  git clone git@github.com:Bhala003/Bharath-Fellowship-application.git /root/sewasetu-git
 install -m 0600 /root/sewasetu/.env.production /root/sewasetu-git/.env.production
 ```
 
