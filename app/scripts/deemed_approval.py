@@ -38,12 +38,26 @@ def main():
     )
     cur = conn.cursor()
     cutoff = datetime.now() - timedelta(days=SLA_DAYS)
-    cur.execute(
-        """UPDATE applications
-           SET status = 'DEEMED_APPROVED', decided_at = %s, decided_by = 'RTPS-AUTO'
-           WHERE status = 'PENDING' AND submitted_at < %s
-           RETURNING application_no, mobile""",
-        (datetime.now(), cutoff))
+    cur.execute("SELECT to_regclass('public.application_identity_reviews')")
+    identity_review_table_exists = cur.fetchone()[0] is not None
+    if identity_review_table_exists:
+        cur.execute(
+            """UPDATE applications a
+               SET status = 'DEEMED_APPROVED', decided_at = %s, decided_by = 'RTPS-AUTO'
+               WHERE a.status = 'PENDING' AND a.submitted_at < %s
+                 AND NOT EXISTS (
+                     SELECT 1 FROM application_identity_reviews r
+                     WHERE r.application_id = a.id AND r.reviewed_at IS NULL
+                 )
+               RETURNING application_no, mobile""",
+            (datetime.now(), cutoff))
+    else:
+        cur.execute(
+            """UPDATE applications
+               SET status = 'DEEMED_APPROVED', decided_at = %s, decided_by = 'RTPS-AUTO'
+               WHERE status = 'PENDING' AND submitted_at < %s
+               RETURNING application_no, mobile""",
+            (datetime.now(), cutoff))
     rows = cur.fetchall()
     cur.execute("SELECT id FROM applications WHERE status = 'DEEMED_APPROVED' "
                 "AND decided_by = 'RTPS-AUTO' AND decided_at >= %s",

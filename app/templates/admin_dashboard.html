@@ -2,11 +2,15 @@
 {% block content %}
 <h2>Dashboard</h2>
 <p><a href="/admin/applications?status=PENDING">Pending</a> |
+<a href="/admin/applications?status=CORRECTION_REQUIRED">Correction required</a> |
 <a href="/admin/applications?status=APPROVED">Approved</a> |
 <a href="/admin/applications?status=REJECTED">Rejected</a> |
 <a href="/admin/applications?status=DEEMED_APPROVED">Deemed Approved</a> |
 <a href="/admin/applications?status=WITHDRAWN">Withdrawn</a> |
 <a href="/admin/tokens">Program tokens</a></p>
+
+<h3 style="color:#a33">Possible identity matches awaiting review: {{ identity_review_open }}</h3>
+<p><a href="/admin/applications?status=ALL&amp;identity_review=OPEN">Review flagged applications</a></p>
 
 <h3>Applications by Status</h3>
 <table class="tbl" style="max-width:400px">

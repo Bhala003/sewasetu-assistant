@@ -146,6 +146,8 @@ def list_pending_cases(ctx: Context, block: str | None = None,
     except (ValueError, binascii.Error, UnicodeDecodeError):
         _tool_error("INVALID_CURSOR", "Refresh the pending queue and try again.")
     conn = portal.get_db(); cur = conn.cursor()
+    portal.ensure_identity_review_tables(cur)
+    conn.commit()
     filters = ["status = 'PENDING'", "block = ANY(%s)"]
     params = [sorted(ASSIGNED_BLOCKS)]
     if block:
@@ -154,7 +156,9 @@ def list_pending_cases(ctx: Context, block: str | None = None,
     if application_no:
         filters.append("application_no = %s")
         params.append(application_no)
-    query = ("SELECT id, application_no, applicant_name, village, block, submitted_at "
+    query = ("SELECT id, application_no, applicant_name, village, block, submitted_at, "
+             "EXISTS (SELECT 1 FROM application_identity_reviews ir "
+             "WHERE ir.application_id = applications.id AND ir.reviewed_at IS NULL) "
              "FROM applications WHERE " + " AND ".join(filters) +
              " ORDER BY submitted_at ASC, id ASC LIMIT %s OFFSET %s")
     cur.execute(query, tuple(params + [page_size + 1, offset]))
@@ -164,7 +168,8 @@ def list_pending_cases(ctx: Context, block: str | None = None,
     now = datetime.now()
     cases = [{"application_no": row[1], "applicant_name": row[2], "village": row[3],
               "block": row[4], "submitted_at": row[5].isoformat() if row[5] else None,
-              "days_waiting": max(0, (now - row[5]).days) if row[5] else None} for row in rows]
+              "days_waiting": max(0, (now - row[5]).days) if row[5] else None,
+              "identity_review_required": row[6]} for row in rows]
     return {"cases": cases,
             "next_cursor": base64.urlsafe_b64encode(str(offset + page_size).encode("ascii")).decode("ascii").rstrip("=") if more else None}
 
@@ -176,16 +181,22 @@ async def get_case_for_review(application_no: str, ctx: Context) -> dict[str, An
     if not re.fullmatch(r"SSP\d{8}", application_no):
         _tool_error("APPLICATION_NOT_FOUND", "No assigned application with that number was found.")
     conn = portal.get_db(); cur = conn.cursor()
+    portal.ensure_identity_review_tables(cur)
+    conn.commit()
     cur.execute("SELECT id, application_no, applicant_name, mobile, dob, gender, marital_status, "
                 "husband_name, village, block, bank_account, ifsc, status, submitted_at, decided_at, "
                 "decided_by, doc_path FROM applications WHERE application_no = %s AND block = ANY(%s)",
                 (application_no, sorted(ASSIGNED_BLOCKS)))
     row = cur.fetchone()
     if row:
+        cur.execute("SELECT reviewed_at, outcome FROM application_identity_reviews "
+                    "WHERE application_id = %s", (row[0],))
+        identity_review = cur.fetchone()
         cur.execute("SELECT action, actor, note, at FROM audit_log WHERE application_id = %s ORDER BY at ASC",
                     (row[0],))
         audit = cur.fetchall()
     else:
+        identity_review = None
         audit = []
     cur.close(); conn.close()
     if not row:
@@ -219,6 +230,12 @@ async def get_case_for_review(application_no: str, ctx: Context) -> dict[str, An
         "days_waiting": max(0, (datetime.now() - row[13]).days) if row[13] else None,
         "bank_account_masked": masked_bank, "ifsc": row[11],
         "age_proof_uploaded": bool(row[16]),
+        "identity_review_required": bool(identity_review and identity_review[0] is None),
+        "identity_review_outcome": identity_review[1] if identity_review else None,
+        "identity_review_note": (
+            "A human must compare the uploaded ID number and photo with the earlier application in the authenticated portal before deciding this case."
+            if identity_review and identity_review[0] is None else None
+        ),
         "detected_document_type": document_type,
         "document_type_note": "Local OCR category clue only; inspect the original in the authenticated portal. It does not verify document authenticity or prove age.",
         "portal_case_url": f"{public_base}/admin/application/{row[0]}",
@@ -263,6 +280,8 @@ def prepare_bulk_decision(application_numbers: list[str], decision: Literal["APP
     conn = portal.get_db()
     cur = conn.cursor()
     try:
+        portal.ensure_identity_review_tables(cur)
+        conn.commit()
         portal.ensure_bulk_decision_table(cur)
         cur.execute("SELECT application_no, block, status FROM applications "
                     "WHERE application_no = ANY(%s)", (numbers,))
@@ -279,6 +298,15 @@ def prepare_bulk_decision(application_numbers: list[str], decision: Literal["APP
         if not_pending:
             _tool_error("NOT_PENDING", "Every selected case must still be pending.",
                         applications=not_pending)
+        cur.execute("SELECT application_no FROM applications a "
+                    "JOIN application_identity_reviews r ON r.application_id = a.id "
+                    "WHERE a.application_no = ANY(%s) AND r.reviewed_at IS NULL",
+                    (numbers,))
+        identity_review_required = [row[0] for row in cur.fetchall()]
+        if identity_review_required:
+            _tool_error("IDENTITY_REVIEW_REQUIRED",
+                        "A human must compare the uploaded identification numbers and photos in the portal before these cases can be decided.",
+                        applications=identity_review_required)
 
         token = secrets.token_urlsafe(32)
         request_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
@@ -342,6 +370,10 @@ def decide_case(application_no: str, decision: Literal["APPROVE", "REJECT"],
         _REVIEWED.pop((subject, application_no), None)
         return {"application_no": result[0], "status": status,
                 "decided_at": result[1].isoformat(), "decided_by": username, "reason": reason}
+    except portal.IdentityReviewRequired:
+        conn.rollback()
+        _tool_error("IDENTITY_REVIEW_REQUIRED",
+                    "A human must compare the uploaded ID number and photo in the authenticated portal and record that review before deciding this case.")
     except Exception:
         conn.rollback()
         raise

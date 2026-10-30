@@ -71,7 +71,8 @@ each core container has the `unless-stopped` restart policy. If a pre-deploy
 backup or endpoint check fails, inspect the message and service status before
 retrying. The script does not remove volumes, change Nginx, or start bundled
 Caddy. Copy database backups off the VPS securely and test restoration before
-relying on them.
+relying on them. It applies idempotent SQL migrations from `app/migrations/`
+after the backup and before starting the updated app services.
 
 The production override removes the portal and MCP host-port bindings, then the
 host-proxy override binds them to `127.0.0.1:18000` through `18002`. Nginx
@@ -178,6 +179,9 @@ after each update. Never use `docker compose down -v` for this deployment.
   it private.
 - Back up the Docker `uploads` volume separately. Do not publish uploaded
   documents or add them to Git.
+- The additive identity-review/correction migration creates only review and
+  remark metadata; uploaded replacement files remain in the existing uploads
+  volume and are not included in Git.
 - Review `docker compose ps` and service logs after deploy. Logs may contain
   operational identifiers; inspect and redact before sharing.
 - Confirm the production containers have `unless-stopped` restart policies so

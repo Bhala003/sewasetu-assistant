@@ -606,13 +606,12 @@ async def submit_application(
     conn = portal.get_db()
     cur = conn.cursor()
     try:
-        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (mobile,))
-        existing = portal.active_application(cur, mobile)
-        if existing:
-            conn.rollback()
-            _tool_error("DUPLICATE_ACTIVE_APPLICATION", "An active application already exists for this mobile number.", application_no=existing[1], status=existing[2])
-        app_id, app_no = portal.create_application(cur, mobile, cleaned)
+        app_id, app_no, _identity_review_required = portal.submit_application(cur, mobile, cleaned)
         conn.commit()
+    except portal.ActiveApplicationExists as duplicate:
+        conn.rollback()
+        existing = duplicate.application
+        _tool_error("DUPLICATE_ACTIVE_APPLICATION", "An active application already exists for this mobile number.", application_no=existing[1], status=existing[2])
     except Exception:
         conn.rollback()
         raise

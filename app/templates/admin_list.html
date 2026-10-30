@@ -7,7 +7,7 @@
   <div class="filter-grid">
     <label>Status
       <select name="status">
-        {% for value, label in [('PENDING', 'Pending'), ('ALL', 'All statuses'), ('APPROVED', 'Approved'), ('REJECTED', 'Rejected'), ('DEEMED_APPROVED', 'Deemed approved'), ('WITHDRAWN', 'Withdrawn')] %}
+        {% for value, label in [('PENDING', 'Pending'), ('CORRECTION_REQUIRED', 'Correction required'), ('ALL', 'All statuses'), ('APPROVED', 'Approved'), ('REJECTED', 'Rejected'), ('DEEMED_APPROVED', 'Deemed approved'), ('WITHDRAWN', 'Withdrawn')] %}
         <option value="{{ value }}" {% if filters.status == value %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select>
@@ -43,6 +43,14 @@
         <option value="MISSING" {% if filters.document_state == 'MISSING' %}selected{% endif %}>Missing</option>
       </select>
     </label>
+    <label>Identity match review
+      <select name="identity_review">
+        <option value="ALL" {% if filters.identity_review == 'ALL' %}selected{% endif %}>Any</option>
+        <option value="OPEN" {% if filters.identity_review == 'OPEN' %}selected{% endif %}>Needs review</option>
+        <option value="REVIEWED" {% if filters.identity_review == 'REVIEWED' %}selected{% endif %}>Reviewed</option>
+        <option value="NONE" {% if filters.identity_review == 'NONE' %}selected{% endif %}>No match flag</option>
+      </select>
+    </label>
     <label>Sort by
       <select name="sort">
         <option value="OLDEST" {% if filters.sort == 'OLDEST' %}selected{% endif %}>Oldest submitted</option>
@@ -61,17 +69,18 @@
 <p class="results-summary">{{ total_count }} application(s) match. Page {{ page if total_count else 0 }} of {{ page_count }}.</p>
 <div class="table-scroll">
 <table class="tbl">
-  <tr><th>ID</th><th>Application No</th><th>Applicant</th><th>Mobile</th><th>Village / Block</th><th>Status</th><th>Submitted</th><th>Age proof</th><th></th></tr>
+  <tr><th>ID</th><th>Application No</th><th>Applicant</th><th>Mobile</th><th>Village / Block</th><th>Status</th><th>Identity review</th><th>Submitted</th><th>Age proof</th><th></th></tr>
   {% for r in rows %}
   <tr>
     <td>{{ r.id }}</td><td>{{ r.application_no }}</td><td>{{ r.applicant_name }}</td>
     <td>{{ r.mobile_masked }}</td><td>{{ r.village or '-' }} / {{ r.block or '-' }}</td>
-    <td>{{ r.status }}</td><td>{{ r.submitted_at }}</td>
+    <td>{{ r.status }}</td><td>{% if r.identity_review_status == 'OPEN' %}<strong class="identity-review-open">Possible match — review</strong>{% elif r.identity_review_status == 'REVIEWED' %}Reviewed{% else %}—{% endif %}</td>
+    <td>{{ r.submitted_at }}</td>
     <td>{{ 'Uploaded' if r.document_present else 'Missing' }}</td>
     <td><a href="{{ url_for('admin_view', app_id=r.id) }}">Review</a></td>
   </tr>
   {% else %}
-  <tr><td colspan="9">No applications match these filters.</td></tr>
+  <tr><td colspan="10">No applications match these filters.</td></tr>
   {% endfor %}
 </table>
 </div>
@@ -90,6 +99,7 @@
 .filter-grid input,.filter-grid select{box-sizing:border-box;width:100%;min-height:38px;padding:6px 8px;border:1px solid #aeb3ca;border-radius:3px;font:inherit;font-weight:400}
 .filter-actions{display:flex;align-items:center;gap:16px;margin-top:14px}
 .results-summary{font-weight:600}
+.identity-review-open{color:#a33}
 .table-scroll{overflow-x:auto}
 .pagination{display:flex;justify-content:space-between;margin:14px 0}
 </style>

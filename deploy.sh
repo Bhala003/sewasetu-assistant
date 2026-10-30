@@ -73,8 +73,31 @@ else
   echo "No existing PostgreSQL volume found; skipping database backup for this first deployment."
 fi
 
+echo "Ensuring PostgreSQL is running before database migrations..."
+compose up -d db
+db_ready=false
+for _ in {1..60}; do
+  if compose exec -T db sh -c 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"' >/dev/null 2>&1; then
+    db_ready=true
+    break
+  fi
+  sleep 2
+done
+[[ "$db_ready" == true ]] || {
+  echo "PostgreSQL did not become ready; stopping before applying migrations." >&2
+  exit 1
+}
+
 echo "Building application images..."
 compose build app scheduler smsgw mcp-citizen mcp-officer
+
+echo "Applying additive database migrations..."
+for migration in "$ROOT_DIR"/app/migrations/*.sql; do
+  [[ -f "$migration" ]] || continue
+  echo "Applying $(basename "$migration")..."
+  compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+    < "$migration"
+done
 
 echo "Starting app services (host Nginx remains the public proxy; Caddy is not started)..."
 compose up -d "${SERVICES[@]}"

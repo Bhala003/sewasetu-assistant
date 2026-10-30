@@ -122,6 +122,16 @@ Evaluation note: The SDK runner covers protocol/integration behavior, not Tamil 
 - [ ] **ADM-FILTER-02 Input and access boundaries:** Unauthenticated requests redirect to admin login. Invalid status, block, sort, mobile format, and reversed or malformed date ranges are rejected; filter values are passed as SQL parameters. Queue mobile values remain masked and bank details/document bytes are absent from list results; opening a case uses the existing authenticated detail and protected document routes.
 - [ ] **ADM-FILTER-03 Read-only review:** Applying, sorting, clearing, or paginating filters does not change application status or create audit events. Any decision still requires the existing authenticated review, explicit action, reason, and audit path.
 
+### Cross-mobile duplicate identity review
+
+- [ ] **ADM-DUP-01 Exact match flag:** A synthetic submission with a different mobile but the same case/whitespace-normalized name and exact DOB as an earlier application is created as pending and receives an open admin identity-review flag. No match is created for a different DOB, a different normalized name, or the same mobile.
+- [ ] **ADM-DUP-02 Manual document review:** The signed-in admin queue marks the case; its detail page links only to authenticated current/prior document viewers. The reviewer compares the ID number and photo and records `SAME_PERSON` or `DIFFERENT_PERSON`. The system stores reviewer, timestamp, outcome, matched application IDs, and audit event, but no ID number, image copy, or OCR text.
+- [ ] **ADM-DUP-03 Decision gate:** Portal decisions, officer MCP single/bulk decisions, and deemed approval cannot decide an application while its identity review is open. After an admin records a review result, existing reason and audit requirements continue to apply; the match result does not automatically approve or reject.
+- [ ] **ADM-DUP-04 Concurrent submissions:** Concurrent portal/MCP submissions for the same mobile or normalized name/DOB serialize so the second submission cannot miss the first committed application. A cross-mobile possible match is flagged, not silently discarded.
+- [ ] **ADM-CORR-01 Existing-case correction:** Admin requests a clearer/photo-bearing ID on an open pending case. It becomes `CORRECTION_REQUIRED`, remains active against duplicate submission, is excluded from officer decisions and deemed approval, and sends the applicant a status-portal link by SMS.
+- [ ] **ADM-CORR-02 Applicant resubmission:** The authenticated owner can upload replacement JPG/PNG/PDF proof up to 5 MB to that same application and optionally reply. The same application returns to `PENDING`; the duplicate identity flag remains open until admin review. Wrong-owner, oversized, unsupported, stale-CSRF, and terminal-case updates are refused.
+- [ ] **ADM-CORR-03 Two-way remarks and audit:** Admin and applicant remarks display in order with author and timestamp; correction request, each remark, and document resubmission has an audit event. Messages are length-limited and HTML-escaped; no ID number should be entered in remarks.
+
 ## Privacy and misuse checklist
 
 - [ ] Evaluation names, mobile numbers, DOBs, bank details, and documents are synthetic and clearly labelled as test data.

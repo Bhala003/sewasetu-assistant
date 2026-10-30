@@ -57,9 +57,25 @@ deems approved any application still pending after the 15-day statutory SLA.
 Rules enforced at submission, in `validate_application()` in `app/app.py`:
 applicant is 60 years of age or above; required fields and an age-proof
 document are present; the scheme window is open; and the mobile number holds
-no other active (pending / approved / deemed-approved) application. A pending
-application can be withdrawn from the status portal, after which the same
-mobile may apply again.
+no other active (pending / correction-required / approved / deemed-approved)
+application. A pending or correction-required application can be withdrawn from
+the status portal, after which the same mobile may apply again.
+
+An application using a different mobile but an exact case/whitespace-normalized
+name and date of birth matching an earlier application is accepted as pending
+and flagged for admin identity review. The admin must confirm both files are
+suitable photo IDs, compare the ID number and photo, then record a review
+result. The current upload is age proof and may be a birth/school certificate,
+so unsuitable files must leave the review open until an appropriate photo ID is
+obtained through the approved process. A match is only a possible-match signal;
+the system does not automatically reject, extract, or store ID numbers.
+
+If proof is unclear or lacks a usable photo ID, an admin can request a correction
+with instructions. The applicant signs into the status portal, uploads a
+replacement to the existing application, and can exchange remarks with the
+admin. The application temporarily shows `CORRECTION_REQUIRED`, remains active
+so another application cannot be created, and returns to `PENDING` after the
+replacement upload. Each request, upload, and remark is audited.
 
 Departmental users see a dashboard, list and filter applications, approve or
 reject pending ones, and see the audit trail per application.

@@ -75,10 +75,10 @@ from the verified subject claim.
 | `create_age_proof_upload_link` | No personal identifiers | Returns a short-lived, one-use browser upload link and opaque ticket bound to the authenticated citizen. The ticket appears only in the URL fragment; the upload form submits it in the request body. |
 | `check_age_proof_upload` | Opaque upload ticket | Returns pending until the upload is complete; then returns the subject-bound upload reference needed by `prepare_application`. Never returns uploaded bytes or a filesystem path. |
 | `prepare_application` | Required form fields and an uploaded-document reference | Checks the selected block against the MCP allowlist, then calls the portal's `validate_application()` with the same data and document path. Returns field errors and, if valid, a short-lived opaque confirmation ID, a human-readable summary, and a Sewa Setu browser confirmation URL. Creates no application or submit audit event. The confirmation is bound to the verified subject and exact data. |
-| `submit_application` | One-time confirmation ID | Refuses submission until the applicant has opened the browser confirmation URL and explicitly confirmed the exact prepared summary. The page displays masked account and mobile numbers, has separate confirm/decline actions, and works without MCP elicitation support. After consent, submit verifies the confirmation belongs to the token subject and has not expired or been used, reruns shared validation, checks `active_application()`, then calls `create_application()` and commits the application and `SUBMIT` audit event atomically. Returns the actual application number and status. |
+| `submit_application` | One-time confirmation ID | Refuses submission until the applicant has opened the browser confirmation URL and explicitly confirmed the exact prepared summary. The page displays masked account and mobile numbers, has separate confirm/decline actions, and works without MCP elicitation support. After consent, submit verifies the confirmation belongs to the token subject and has not expired or been used, reruns shared validation, then calls shared `submit_application()` to enforce the active-mobile duplicate rule and create cross-mobile identity-review flags atomically. Returns the actual application number and status without disclosing any matched application. |
 | `list_my_applications` | Optional status filter and bounded pagination | Queries only records belonging to the mobile derived from the verified subject. Returns application number, block, status, and dates; omits bank data and document bytes. |
 | `get_my_application_status` | Application number | Returns status only when the application belongs to the verified citizen. A supplied application number is a selector, never proof of ownership. |
-| `withdraw_my_application` | Application number | The server verifies ownership and pending status, elicits explicit confirmation, then uses the existing portal's pending-only withdrawal transition and audit event. It refuses another citizen's application and any non-pending application. |
+| `withdraw_my_application` | Application number | The server verifies ownership and pending status, elicits explicit confirmation, then uses the existing portal's pending-only withdrawal transition and audit event. It refuses another citizen's application and any non-pending application. An applicant with `CORRECTION_REQUIRED` status can manage or withdraw the application through the authenticated web status portal. |
 
 ### Age-proof upload path
 
@@ -256,6 +256,20 @@ Sonari, Rajapara, and Borgaon only.
 | `prepare_bulk_decision` | 2–10 exact application numbers, one decision, one reason | Requires every selected case to have a current review marker from `get_case_for_review`, be pending, and belong to an assigned block. Returns a 10-minute portal confirmation URL and makes no case changes. The authenticated officer reviews each case/document and confirms all selected cases in the portal; server-side validation applies the entire batch atomically or applies none. Each case receives its own decision audit event with the officer and shared reason. |
 | `decide_case` | Application number, `APPROVE` or `REJECT`, non-empty reason | Requires a current review marker created by `get_case_for_review`, explicit decision, and recorded free-text reason. Rechecks block assignment and `PENDING` status in the same transaction as the update. Calls the shared portal decision service, sets decision time/actor, and writes an audit entry. It cannot overwrite an earlier decision. |
 
+When a pending case has an open exact normalized name-and-DOB match from a
+different mobile, `get_case_for_review` reports `identity_review_required` but
+does not reveal the matched application's details. Single and bulk officer
+decisions return `IDENTITY_REVIEW_REQUIRED` until an admin confirms that both
+uploads are suitable photo identification, compares the ID number and photo,
+and records the result in the portal. The current upload is described as age
+proof and does not enforce document category or content, so a birth/school
+certificate may be unsuitable; in that case the flag must remain open until
+the required photo ID is obtained through the project's approved process. An
+admin may instead request correction, which moves the existing application
+to `CORRECTION_REQUIRED`; the applicant signs into the status portal to upload
+replacement proof and exchange remarks. The same application returns to
+`PENDING` after upload, remains active throughout, and is never recreated.
+
 The officer MCP's masked representation is a privacy boundary for AI responses;
 it does not change the portal's existing officer view or application record.
 An officer who needs the full account number or document contents uses the
@@ -290,6 +304,7 @@ paths, full bank values, OTPs, or tokens.
 | `CONFIRMATION_REQUIRED` | Citizen has not confirmed the exact prepared summary |
 | `CONFIRMATION_EXPIRED` | Prepared application confirmation expired or was already consumed |
 | `DUPLICATE_ACTIVE_APPLICATION` | The citizen already has an active application |
+| `IDENTITY_REVIEW_REQUIRED` | Admin must confirm suitable photo IDs are available, compare ID numbers and photos for an exact normalized name-and-DOB match, and record the result before a decision |
 | `APPLICATION_NOT_FOUND` | Application is absent or not owned/assigned; avoid revealing which case applies to another user |
 | `NOT_PENDING` | Officer decision attempted for a case that is not pending |
 | `CASE_REVIEW_REQUIRED` | The officer must retrieve and review this case before deciding it |

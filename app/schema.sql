@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS otps (
 
 CREATE INDEX IF NOT EXISTS idx_app_mobile ON applications(mobile);
 CREATE INDEX IF NOT EXISTS idx_app_status ON applications(status);
+CREATE INDEX IF NOT EXISTS idx_app_identity_name_dob
+    ON applications (lower(regexp_replace(btrim(applicant_name), '[[:space:]]+', ' ', 'g')), dob);
 
 -- Who did what to an application, and when (submit / withdraw / approve / reject / deemed).
 CREATE TABLE IF NOT EXISTS audit_log (
@@ -50,6 +52,37 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 CREATE INDEX IF NOT EXISTS idx_audit_app ON audit_log(application_id);
 CREATE INDEX IF NOT EXISTS idx_app_status_submitted ON applications(status, submitted_at);
+
+-- Applicant/admin correction conversation for a single existing application.
+CREATE TABLE IF NOT EXISTS application_remarks (
+    id SERIAL PRIMARY KEY,
+    application_id INTEGER NOT NULL REFERENCES applications(id),
+    author_role VARCHAR(12) NOT NULL CHECK (author_role IN ('ADMIN', 'APPLICANT')),
+    author VARCHAR(80) NOT NULL,
+    message VARCHAR(1000) NOT NULL,
+    created_at TIMESTAMP NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_application_remarks_app_time
+    ON application_remarks (application_id, created_at, id);
+
+-- Exact normalized name + DOB matches from another mobile require a human
+-- comparison of the uploaded identification documents before a decision.
+-- Never store extracted ID numbers, photos, or OCR text in these review rows.
+CREATE TABLE IF NOT EXISTS application_identity_reviews (
+    application_id INTEGER PRIMARY KEY REFERENCES applications(id),
+    outcome VARCHAR(20) CHECK (outcome IN ('SAME_PERSON', 'DIFFERENT_PERSON')),
+    reviewed_by VARCHAR(50),
+    reviewed_at TIMESTAMP,
+    CHECK ((outcome IS NULL AND reviewed_by IS NULL AND reviewed_at IS NULL)
+        OR (outcome IS NOT NULL AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL))
+);
+
+CREATE TABLE IF NOT EXISTS application_identity_review_matches (
+    application_id INTEGER NOT NULL REFERENCES application_identity_reviews(application_id),
+    matched_application_id INTEGER NOT NULL REFERENCES applications(id),
+    PRIMARY KEY (application_id, matched_application_id),
+    CHECK (application_id <> matched_application_id)
+);
 
 -- OAuth 2.1 authorization server (third-party applications acting for a citizen or officer)
 CREATE TABLE IF NOT EXISTS oauth_keys (

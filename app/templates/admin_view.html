@@ -18,13 +18,100 @@
   <tr><th>Submitted</th><td>{{ a[12] }}</td></tr>
   <tr><th>Decided</th><td>{{ a[13] or '-' }} {% if a[14] %}by {{ a[14] }}{% endif %}</td></tr>
 </table>
+{% if identity_review %}
+<section class="identity-review-box">
+  <h3>Potential identity match</h3>
+  <p><strong>Manual review required.</strong> The normalized applicant name and date of birth match an earlier application submitted with a different mobile number. This is a possible match, not proof that the applicants are the same person.</p>
+  <p>The application upload is collected as age proof and may be a birth or school certificate without an ID number or photo. Confirm that the current and earlier files are suitable photo identification with readable ID numbers and photos before comparing them. If either file is unsuitable or unreadable, leave this review open and obtain the correct ID through the approved process. A name/DOB match is only a possible match; the system does not read or verify ID numbers or photos. Do not enter an ID number in notes.</p>
+  <p>Current application proof: {% if a[10] %}<a href="{{ url_for('admin_application_document', app_id=app_id) }}" target="_blank" rel="noopener">View current document</a>{% else %}Missing{% endif %}</p>
+  <table class="tbl">
+    <tr><th>Earlier application</th><th>Mobile</th><th>Village / block</th><th>Status</th><th>Submitted</th><th>Proof</th></tr>
+    {% for match in identity_matches %}
+    <tr>
+      <td><a href="{{ url_for('admin_view', app_id=match.id) }}">{{ match.application_no }}</a></td>
+      <td>{{ match.mobile_masked }}</td><td>{{ match.village or '-' }} / {{ match.block or '-' }}</td>
+      <td>{{ match.status }}</td><td>{{ match.submitted_at }}</td>
+      <td>{% if match.document_present %}<a href="{{ url_for('admin_application_document', app_id=match.id) }}" target="_blank" rel="noopener">View earlier document</a>{% else %}Missing{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% if identity_review.open and a[11] == 'PENDING' and identity_documents_complete %}
+  <form method="post" action="{{ url_for('admin_identity_review', app_id=app_id) }}" class="identity-review-form">
+    <input type="hidden" name="csrf_token" value="{{ identity_review_csrf }}">
+    <label><input type="checkbox" name="documents_compared" value="yes" required> Both uploads are suitable photo IDs, and I compared their ID numbers and photos.</label>
+    <label>Review result
+      <select name="outcome" required>
+        <option value="">Choose a result</option>
+        <option value="SAME_PERSON">Same person confirmed</option>
+        <option value="DIFFERENT_PERSON">Different people confirmed</option>
+      </select>
+    </label>
+    <button class="btn" type="submit">Record identity review</button>
+  </form>
+  {% elif identity_review.open and a[11] == 'CORRECTION_REQUIRED' %}
+  <p><strong>Review paused for applicant correction.</strong> Wait for the applicant to upload replacement proof before comparing the ID number and photo.</p>
+  {% elif identity_review.open %}
+  <p><strong>Decision remains paused.</strong> The current application and every earlier match need an uploaded document before the identity comparison can be recorded.</p>
+  {% else %}
+  <p><strong>Review recorded:</strong> {{ 'Same person confirmed' if identity_review.outcome == 'SAME_PERSON' else 'Different people confirmed' }} by {{ identity_review.reviewed_by }} at {{ identity_review.reviewed_at }}. This result does not automatically decide either application.</p>
+  {% endif %}
+</section>
+{% endif %}
+{% if remarks %}
+<section class="remarks-section">
+  <h3>Applicant and admin remarks</h3>
+  <div class="remarks-thread">
+    {% for role, author, message, created_at in remarks %}
+    <article><strong>{{ 'Admin' if role == 'ADMIN' else 'Applicant' }} · {{ author }} · {{ created_at }}</strong><p>{{ message }}</p></article>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
 <style>
 .age-result{display:inline-block;margin-left:.45rem;padding:.18rem .45rem;border-radius:3px;font-size:.88em;font-weight:bold}
 .age-result.eligible{background:#e4f4e8;color:#176b2c}
 .age-result.ineligible{background:#fde8e7;color:#9b1c1c}
 .document-type{font-weight:bold}
+.identity-review-box{border:2px solid #a33;background:#fff8f2;padding:14px;margin:18px 0;border-radius:6px}
+.identity-review-form{display:grid;gap:12px;margin-top:16px}
+.identity-review-form label{display:block}
+.identity-review-form select{display:block;min-height:38px;margin-top:5px}
+.remarks-section{margin:20px 0}
+.remarks-thread{max-width:760px;display:grid;gap:10px}
+.remarks-thread article{padding:10px 14px;background:#f4f5f8;border-radius:5px}
+.remarks-thread p{white-space:pre-wrap;margin-bottom:0}
+.admin-followup-form{max-width:680px;margin:16px 0;padding:14px;border:1px solid #ccd;background:#fafaff}
+.admin-followup-form textarea{display:block;box-sizing:border-box;width:100%;margin:8px 0;padding:8px;font:inherit}
 </style>
-{% if a[11] == 'PENDING' %}
+{% if a[11] in ('PENDING', 'CORRECTION_REQUIRED') %}
+<section class="admin-followup-form">
+  {% if a[11] == 'PENDING' %}
+  <h3>Request a clearer or different document</h3>
+  <p class="note">The application moves to Correction required, stays active, and cannot be decided until the applicant replies. Give clear instructions, such as asking for a readable photo ID.</p>
+  <form method="post" action="{{ url_for('admin_request_correction', app_id=app_id) }}">
+    <input type="hidden" name="csrf_token" value="{{ identity_review_csrf }}">
+    <label for="correction-remark">What must the applicant correct?</label>
+    <textarea id="correction-remark" name="remark" maxlength="1000" rows="4" required></textarea>
+    <button class="btn" type="submit">Request correction</button>
+  </form>
+  {% endif %}
+  <h3>Send a remark to the applicant</h3>
+  <p class="note">Do not put ID numbers, bank details, passwords, or OTPs in remarks. Use the protected document viewer for identity evidence.</p>
+  <form method="post" action="{{ url_for('admin_application_remark', app_id=app_id) }}">
+    <input type="hidden" name="csrf_token" value="{{ identity_review_csrf }}">
+    <label for="admin-remark">Remark</label>
+    <textarea id="admin-remark" name="remark" maxlength="1000" rows="3" required></textarea>
+    <button class="btn" type="submit">Send remark</button>
+  </form>
+</section>
+{% endif %}
+{% if a[11] == 'CORRECTION_REQUIRED' %}
+<h3>Waiting for applicant correction</h3>
+<p>The applicant can upload replacement proof and reply from their authenticated status portal. The application remains active and cannot be decided until the upload is returned to review.</p>
+{% elif a[11] == 'PENDING' and identity_review and identity_review.open %}
+<h3>Decision paused</h3>
+<p>Record the required manual identity review before approving or rejecting this application.</p>
+{% elif a[11] == 'PENDING' %}
 <h3>Decision</h3>
 <form method="post" action="/admin/approve/{{ app_id }}" style="display:inline">
   <input type="text" name="note" placeholder="Note (optional)" style="max-width:300px">

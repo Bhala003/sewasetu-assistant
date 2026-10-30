@@ -16,9 +16,42 @@
 </table>
 <p><a href="/ack/{{ app_id }}.pdf">Download Acknowledgment (PDF)</a> &middot;
 <a href="/status/connections">Connected applications</a></p>
-{% if a[8] == 'PENDING' %}
+{% if a[8] == 'CORRECTION_REQUIRED' %}
+<section class="note" style="border:2px solid #b7791f;padding:14px">
+  <h3>Admin requested a document update</h3>
+  <p>Please read the admin's remarks below. Upload a clear replacement proof here; this updates your existing application and does not create a new one.</p>
+  <p><a href="{{ url_for('admin_application_document', app_id=app_id) }}" target="_blank" rel="noopener">View the document currently on file</a></p>
+  <form method="post" action="{{ url_for('applicant_correction', app_id=app_id) }}" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ applicant_action_csrf }}">
+    <label for="document">Replacement document (JPG, PNG, or PDF; up to 5 MB)</label>
+    <input id="document" name="document" type="file" accept=".jpg,.jpeg,.png,.pdf">
+    <label for="applicant-remark">Your remark to the admin (optional with a document)</label>
+    <p class="note">Do not include an ID number, bank details, password, or OTP in a remark.</p>
+    <textarea id="applicant-remark" name="remark" maxlength="1000" rows="4"></textarea>
+    <button class="btn" type="submit">Send update to admin</button>
+  </form>
+</section>
+{% elif a[8] == 'PENDING' %}
+<p class="note">Your application is being reviewed. You can send a remark to the admin here.</p>
+<form method="post" action="{{ url_for('applicant_correction', app_id=app_id) }}">
+  <input type="hidden" name="csrf_token" value="{{ applicant_action_csrf }}">
+  <label for="applicant-remark">Remark to the admin (up to 1,000 characters)</label>
+  <p class="note">Do not include an ID number, bank details, password, or OTP in a remark.</p>
+  <textarea id="applicant-remark" name="remark" maxlength="1000" rows="4" required></textarea>
+  <button class="btn" type="submit">Send remark</button>
+</form>
+{% endif %}
+{% if remarks %}
+<h3>Application remarks</h3>
+<div class="remarks-thread">
+  {% for role, author, message, created_at in remarks %}
+  <article><strong>{{ 'Admin' if role == 'ADMIN' else 'You' }} · {{ created_at }}</strong><p>{{ message }}</p></article>
+  {% endfor %}
+</div>
+{% endif %}
+{% if a[8] in ('PENDING', 'CORRECTION_REQUIRED') %}
 <h3>Made a mistake?</h3>
-<p class="note">A pending application can be withdrawn. After withdrawing, you may
+<p class="note">You can withdraw this application. After withdrawing, you may
 submit a fresh application with the same mobile number.</p>
 <form method="post" action="/application/{{ app_id }}/withdraw"
       onsubmit="return confirm('Withdraw application {{ a[0] }}? This cannot be undone.');">
@@ -28,4 +61,10 @@ submit a fresh application with the same mobile number.</p>
 <p class="note">This application is {{ a[8].lower() }}. You may
 <a href="/apply">submit a new application</a>.</p>
 {% endif %}
+<style>
+textarea{display:block;box-sizing:border-box;width:100%;max-width:640px;margin:6px 0 12px;padding:8px;font:inherit}
+.remarks-thread{max-width:720px;display:grid;gap:10px}
+.remarks-thread article{padding:10px 14px;background:#f4f5f8;border-radius:5px}
+.remarks-thread p{white-space:pre-wrap;margin-bottom:0}
+</style>
 {% endblock %}

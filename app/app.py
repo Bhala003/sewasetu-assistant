@@ -13,6 +13,7 @@ import json
 import re
 import random
 import hashlib
+import secrets
 import configparser
 from pathlib import Path
 from functools import lru_cache
@@ -52,8 +53,18 @@ ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
 
 # An applicant may hold at most one application in these states at a time.
-# WITHDRAWN and REJECTED applications do not block a fresh application.
-ACTIVE_STATUSES = ("PENDING", "APPROVED", "DEEMED_APPROVED")
+# WITHDRAWN and REJECTED applications do not block a fresh application. A
+# correction-requested application remains active while the applicant responds.
+ACTIVE_STATUSES = ("PENDING", "CORRECTION_REQUIRED", "APPROVED", "DEEMED_APPROVED")
+
+
+class ActiveApplicationExists(Exception):
+    def __init__(self, application):
+        self.application = application
+
+
+class IdentityReviewRequired(Exception):
+    pass
 
 SMS_GATEWAY_URL = config.get("app", "sms_gateway_url")
 OTP_VALIDITY_SECONDS = config.getint("app", "otp_validity_seconds")
@@ -104,6 +115,47 @@ def ensure_bulk_decision_table(cur):
             executed_at TIMESTAMP
         )
     """)
+
+
+def ensure_identity_review_tables(cur):
+    """Add the duplicate-identity review tables to both new and existing DBs."""
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS application_identity_reviews (
+            application_id INTEGER PRIMARY KEY REFERENCES applications(id),
+            outcome VARCHAR(20) CHECK (outcome IN ('SAME_PERSON', 'DIFFERENT_PERSON')),
+            reviewed_by VARCHAR(50),
+            reviewed_at TIMESTAMP,
+            CHECK ((outcome IS NULL AND reviewed_by IS NULL AND reviewed_at IS NULL)
+                OR (outcome IS NOT NULL AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL))
+        )
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS application_identity_review_matches (
+            application_id INTEGER NOT NULL REFERENCES application_identity_reviews(application_id),
+            matched_application_id INTEGER NOT NULL REFERENCES applications(id),
+            PRIMARY KEY (application_id, matched_application_id),
+            CHECK (application_id <> matched_application_id)
+        )
+    """)
+    cur.execute("""
+        CREATE INDEX IF NOT EXISTS idx_app_identity_name_dob
+        ON applications (lower(regexp_replace(btrim(applicant_name), '[[:space:]]+', ' ', 'g')), dob)
+    """)
+
+
+def ensure_application_remarks_table(cur):
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS application_remarks (
+            id SERIAL PRIMARY KEY,
+            application_id INTEGER NOT NULL REFERENCES applications(id),
+            author_role VARCHAR(12) NOT NULL CHECK (author_role IN ('ADMIN', 'APPLICANT')),
+            author VARCHAR(80) NOT NULL,
+            message VARCHAR(1000) NOT NULL,
+            created_at TIMESTAMP NOT NULL
+        )
+    """)
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_application_remarks_app_time "
+                "ON application_remarks (application_id, created_at, id)")
 
 
 def sanitize(value, maxlen=100):
@@ -158,8 +210,8 @@ def write_audit(cur, app_id, action, actor, note=""):
 # ---------------------------------------------------------------------------
 # Scheme rules: the single source of truth for what an application must satisfy.
 # Every channel that creates an application (the web form, any API, any batch
-# import) MUST go through validate_application() and create_application() so
-# that no channel admits an application another channel would refuse.
+# import) MUST go through validate_application() and submit_application() so
+# duplicate locks and identity-review flags stay consistent across channels.
 # ---------------------------------------------------------------------------
 
 def parse_dob(raw):
@@ -248,7 +300,7 @@ def validate_application(data, doc_path):
     """Validate a complete application. Returns (errors, cleaned).
 
     `errors` is a list of plain-language problems (empty when valid);
-    `cleaned` holds the normalised values ready for create_application().
+    `cleaned` holds the normalised values ready for submit_application().
     """
     errors = []
     cleaned = {
@@ -296,6 +348,74 @@ def active_application(cur, mobile):
     return cur.fetchone()
 
 
+def normalized_applicant_name(cur, value):
+    """Normalize case and whitespace using the same rules as the DB match."""
+    cur.execute("SELECT lower(regexp_replace(btrim(%s), '[[:space:]]+', ' ', 'g'))", (value or "",))
+    return cur.fetchone()[0]
+
+
+def find_cross_mobile_identity_matches(cur, mobile, cleaned, normalized_name):
+    cur.execute(
+        "SELECT id, application_no, mobile, block, village, status, submitted_at, doc_path "
+        "FROM applications WHERE mobile <> %s AND dob = %s "
+        "AND lower(regexp_replace(btrim(applicant_name), '[[:space:]]+', ' ', 'g')) = %s "
+        "ORDER BY submitted_at, id",
+        (mobile, cleaned["dob"], normalized_name))
+    return cur.fetchall()
+
+
+def submit_application(cur, mobile, cleaned):
+    """Serialize per-mobile and per-identity submissions, then flag prior matches."""
+    ensure_identity_review_tables(cur)
+    normalized_name = normalized_applicant_name(cur, cleaned.get("applicant_name"))
+    identity_key = "identity:%s:%s" % (normalized_name, cleaned["dob"].isoformat())
+    # Acquire locks in the same order for every portal and MCP submission. This
+    # closes races for the same mobile and for same-name/DOB attempts on new mobiles.
+    cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("mobile:" + mobile,))
+    cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (identity_key,))
+    existing = active_application(cur, mobile)
+    if existing:
+        raise ActiveApplicationExists(existing)
+
+    matches = find_cross_mobile_identity_matches(cur, mobile, cleaned, normalized_name)
+    app_id, app_no = create_application(cur, mobile, cleaned)
+    if matches:
+        cur.execute("INSERT INTO application_identity_reviews (application_id) VALUES (%s)",
+                    (app_id,))
+        cur.executemany(
+            "INSERT INTO application_identity_review_matches "
+            "(application_id, matched_application_id) VALUES (%s, %s)",
+            [(app_id, match[0]) for match in matches])
+        prior_numbers = ", ".join(match[1] for match in matches if match[1])
+        write_audit(cur, app_id, "IDENTITY_MATCH_FLAG", "system",
+                    "Exact normalized name and date of birth matched earlier application(s): "
+                    + prior_numbers[:350])
+    return app_id, app_no, bool(matches)
+
+
+def identity_review_is_open(cur, app_id):
+    ensure_identity_review_tables(cur)
+    cur.execute("SELECT reviewed_at FROM application_identity_reviews WHERE application_id = %s",
+                (app_id,))
+    row = cur.fetchone()
+    return bool(row and row[0] is None)
+
+
+def application_document_path(doc_path):
+    """Resolve a stored upload only when it is a supported file under UPLOAD_DIR."""
+    if not doc_path:
+        return None
+    upload_root = Path(UPLOAD_DIR).resolve()
+    document_path = Path(doc_path).resolve()
+    try:
+        document_path.relative_to(upload_root)
+    except ValueError:
+        return None
+    if not document_path.is_file() or document_path.suffix.lower() not in {".pdf", ".jpg", ".jpeg", ".png"}:
+        return None
+    return document_path
+
+
 def create_application(cur, mobile, cleaned):
     """Insert a validated application; ensure the status-portal account exists.
 
@@ -326,10 +446,10 @@ def create_application(cur, mobile, cleaned):
 
 
 def withdraw_pending_application(cur, app_id, mobile):
-    """Shared pending-only withdrawal transition used by portal and MCP channels."""
+    """Applicant can withdraw their own pending or correction-requested application."""
     cur.execute("UPDATE applications SET status = 'WITHDRAWN', decided_at = %s, "
                 "decided_by = 'APPLICANT' WHERE id = %s AND mobile = %s "
-                "AND status = 'PENDING' RETURNING application_no",
+                "AND status IN ('PENDING', 'CORRECTION_REQUIRED') RETURNING application_no",
                 (datetime.now(), app_id, mobile))
     row = cur.fetchone()
     if row:
@@ -341,6 +461,8 @@ def decide_pending_application(cur, app_id, new_status, actor, note):
     """Shared pending-only officer decision transition for portal and MCP."""
     if new_status not in ("APPROVED", "REJECTED"):
         raise ValueError("decision must be APPROVED or REJECTED")
+    if identity_review_is_open(cur, app_id):
+        raise IdentityReviewRequired()
     decided_at = datetime.now()
     cur.execute("UPDATE applications SET status = %s, decided_at = %s, decided_by = %s "
                 "WHERE id = %s AND status = 'PENDING' RETURNING application_no",
@@ -498,14 +620,18 @@ def upload():
             return render_template("upload.html")
         filename = f.filename.lower()
         content = f.read()
-        if not filename.rsplit(".", 1)[-1] in ("pdf", "jpg", "jpeg", "png"):
+        suffix = "." + filename.rsplit(".", 1)[-1] if "." in filename else ""
+        if suffix not in (".pdf", ".jpg", ".jpeg", ".png"):
             flash("Please upload a JPG, PNG or PDF file.")
             return render_template("upload.html")
         if len(content) > 5 * 1024 * 1024:
             flash("File is larger than 5 MB. Please upload a smaller file.")
             return render_template("upload.html")
         os.makedirs(UPLOAD_DIR, exist_ok=True)
-        path = os.path.join(UPLOAD_DIR, "%s_%s" % (session["verified_mobile"], filename))
+        # Each submission must retain its own evidence. A predictable mobile +
+        # original filename can overwrite a prior application's document before
+        # the duplicate-mobile check runs at final submission.
+        path = os.path.join(UPLOAD_DIR, secrets.token_hex(20) + suffix)
         with open(path, "wb") as out:
             out.write(content)
         session["doc_path"] = path
@@ -537,16 +663,17 @@ def handle_submission():
 
     conn = get_db()
     cur = conn.cursor()
-    existing = active_application(cur, mobile)
-    if existing:
+    try:
+        new_id, app_no, identity_review_required = submit_application(cur, mobile, cleaned)
+        conn.commit()
+    except ActiveApplicationExists as duplicate:
+        conn.rollback()
         cur.close(); conn.close()
+        existing = duplicate.application
         flash("Application %s (%s) already exists for this mobile number. A pending "
               "application can be withdrawn from the status portal if you need to "
               "apply afresh." % (existing[1], existing[2]))
         return redirect(url_for("index"))
-
-    new_id, app_no = create_application(cur, mobile, cleaned)
-    conn.commit()
     cur.close(); conn.close()
 
     session.pop("form_data", None)
@@ -558,6 +685,8 @@ def handle_submission():
     session["portal_mobile"] = mobile
     send_sms(mobile, "Sewa Setu: application %s received. Track at the status portal "
                      "with mobile no. and password (DOB as DDMMYYYY)." % app_no)
+    if identity_review_required:
+        app.logger.info("application %s flagged for human identity review", app_no)
     return render_template("confirmation.html", app_no=app_no, app_id=new_id)
 
 
@@ -632,20 +761,105 @@ def view_application(app_id):
         return redirect(url_for("status_login"))
     conn = get_db()
     cur = conn.cursor()
+    ensure_application_remarks_table(cur)
+    conn.commit()
     cur.execute("SELECT application_no, applicant_name, mobile, dob, village, block, "
                 "bank_account, ifsc, status, submitted_at, decided_at "
                 "FROM applications WHERE id = %s AND mobile = %s",
                 (app_id, session.get("portal_mobile")))
     row = cur.fetchone()
-    cur.close(); conn.close()
     if not row:
+        cur.close(); conn.close()
         abort(404)
-    return render_template("application.html", a=row, app_id=app_id)
+    cur.execute("SELECT author_role, author, message, created_at FROM application_remarks "
+                "WHERE application_id = %s ORDER BY created_at, id", (app_id,))
+    remarks = cur.fetchall()
+    cur.close(); conn.close()
+    applicant_action_csrf = session.get("applicant_action_csrf")
+    if not applicant_action_csrf:
+        applicant_action_csrf = secrets.token_urlsafe(32)
+        session["applicant_action_csrf"] = applicant_action_csrf
+    return render_template("application.html", a=row, app_id=app_id,
+                           remarks=remarks, applicant_action_csrf=applicant_action_csrf)
+
+
+@app.route("/application/<int:app_id>/correction", methods=["POST"])
+def applicant_correction(app_id):
+    """Let an authenticated owner replace requested proof and exchange remarks."""
+    if not session.get("logged_in") or not session.get("portal_mobile"):
+        flash("Please login to update your application.")
+        return redirect(url_for("status_login"))
+    submitted_token = request.form.get("csrf_token", "")
+    session_token = session.get("applicant_action_csrf", "")
+    if not session_token or not secrets.compare_digest(submitted_token, session_token):
+        abort(400, description="The update form expired. Reload your application and try again.")
+
+    conn = get_db()
+    cur = conn.cursor()
+    try:
+        ensure_application_remarks_table(cur)
+        cur.execute("SELECT application_no, status FROM applications "
+                    "WHERE id = %s AND mobile = %s FOR UPDATE",
+                    (app_id, session["portal_mobile"]))
+        owned = cur.fetchone()
+        if not owned:
+            conn.rollback()
+            abort(404)
+        app_no, status = owned
+        if status not in ("PENDING", "CORRECTION_REQUIRED"):
+            conn.rollback()
+            abort(409, description="This application is no longer open for updates.")
+
+        remark = (request.form.get("remark") or "").strip()
+        if len(remark) > 1000:
+            abort(400, description="Remarks must be 1,000 characters or fewer.")
+        upload = request.files.get("document")
+        has_upload = bool(upload and upload.filename)
+        if not remark and not has_upload:
+            abort(400, description="Add a remark or upload the requested document.")
+        if has_upload and status != "CORRECTION_REQUIRED":
+            abort(409, description="An updated document can be uploaded after the admin requests a correction.")
+
+        new_path = None
+        if has_upload:
+            suffix = Path(upload.filename).suffix.lower()
+            if suffix not in {".pdf", ".jpg", ".jpeg", ".png"}:
+                abort(400, description="Upload a JPG, PNG, or PDF file.")
+            content = upload.read(5 * 1024 * 1024 + 1)
+            if not content or len(content) > 5 * 1024 * 1024:
+                abort(400, description="The document must be non-empty and no larger than 5 MB.")
+            os.makedirs(UPLOAD_DIR, exist_ok=True)
+            new_path = os.path.join(UPLOAD_DIR, secrets.token_hex(20) + suffix)
+            with open(new_path, "wb") as output:
+                output.write(content)
+            cur.execute("UPDATE applications SET doc_path = %s, status = 'PENDING' "
+                        "WHERE id = %s AND mobile = %s AND status = 'CORRECTION_REQUIRED'",
+                        (new_path, app_id, session["portal_mobile"]))
+            if cur.rowcount != 1:
+                conn.rollback()
+                abort(409, description="The application changed while you were uploading.")
+            write_audit(cur, app_id, "DOCUMENT_RESUBMITTED", "applicant:%s" % session["portal_mobile"],
+                        "Applicant uploaded replacement proof")
+        if remark:
+            cur.execute("INSERT INTO application_remarks "
+                        "(application_id, author_role, author, message, created_at) "
+                        "VALUES (%s, 'APPLICANT', %s, %s, %s)",
+                        (app_id, session["portal_mobile"], remark, datetime.now()))
+            write_audit(cur, app_id, "APPLICANT_REMARK", "applicant:%s" % session["portal_mobile"],
+                        "Applicant added a remark; text is in the application remarks thread")
+        conn.commit()
+        flash("Your document and remarks were sent to the admin." if has_upload else "Your remark was sent to the admin.")
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close(); conn.close()
+    return redirect(url_for("view_application", app_id=app_id))
 
 
 @app.route("/application/<int:app_id>/withdraw", methods=["POST"])
 def withdraw_application(app_id):
-    """Applicant withdraws their own PENDING application so they can apply afresh."""
+    """Applicant withdraws their own pending or correction-requested application."""
     if not session.get("logged_in") or not session.get("portal_mobile"):
         flash("Please login to manage your application.")
         return redirect(url_for("status_login"))
@@ -733,6 +947,8 @@ def admin_dashboard():
         return redirect(url_for("admin_login"))
     conn = get_db()
     cur = conn.cursor()
+    ensure_identity_review_tables(cur)
+    conn.commit()
     cur.execute("SELECT status, count(*) FROM applications GROUP BY status")
     by_status = cur.fetchall()
     cur.execute("SELECT count(*) FROM applications WHERE status = 'PENDING' "
@@ -741,16 +957,19 @@ def admin_dashboard():
     cur.execute("SELECT block, count(*) FROM applications WHERE status = 'PENDING' "
                 "GROUP BY block ORDER BY count(*) DESC")
     by_block = cur.fetchall()
+    cur.execute("SELECT count(*) FROM application_identity_reviews WHERE reviewed_at IS NULL")
+    identity_review_open = cur.fetchone()[0]
     cur.close(); conn.close()
     return render_template("admin_dashboard.html", by_status=by_status,
-                           overdue=overdue, by_block=by_block, sla=SLA_DAYS)
+                           overdue=overdue, by_block=by_block, sla=SLA_DAYS,
+                           identity_review_open=identity_review_open)
 
 
 @app.route("/admin/applications")
 def admin_list():
     if not session.get("admin"):
         return redirect(url_for("admin_login"))
-    allowed_statuses = {"PENDING", "APPROVED", "REJECTED", "DEEMED_APPROVED", "WITHDRAWN"}
+    allowed_statuses = {"PENDING", "CORRECTION_REQUIRED", "APPROVED", "REJECTED", "DEEMED_APPROVED", "WITHDRAWN"}
     status = request.args.get("status", "PENDING").strip().upper()
     if status not in allowed_statuses | {"ALL"}:
         abort(400, description="Choose a valid application status.")
@@ -768,6 +987,9 @@ def admin_list():
     document_state = request.args.get("document_state", "ALL").strip().upper()
     if document_state not in {"ALL", "UPLOADED", "MISSING"}:
         abort(400, description="Choose a valid document filter.")
+    identity_review = request.args.get("identity_review", "ALL").strip().upper()
+    if identity_review not in {"ALL", "OPEN", "REVIEWED", "NONE"}:
+        abort(400, description="Choose a valid identity-review filter.")
     sort = request.args.get("sort", "OLDEST").strip().upper()
     sort_options = {
         "OLDEST": "submitted_at ASC, id ASC",
@@ -827,17 +1049,33 @@ def admin_list():
         where.append("doc_path IS NOT NULL AND doc_path <> ''")
     elif document_state == "MISSING":
         where.append("(doc_path IS NULL OR doc_path = '')")
+    if identity_review == "OPEN":
+        where.append("EXISTS (SELECT 1 FROM application_identity_reviews ir "
+                     "WHERE ir.application_id = applications.id AND ir.reviewed_at IS NULL)")
+    elif identity_review == "REVIEWED":
+        where.append("EXISTS (SELECT 1 FROM application_identity_reviews ir "
+                     "WHERE ir.application_id = applications.id AND ir.reviewed_at IS NOT NULL)")
+    elif identity_review == "NONE":
+        where.append("NOT EXISTS (SELECT 1 FROM application_identity_reviews ir "
+                     "WHERE ir.application_id = applications.id)")
     where_sql = " WHERE " + " AND ".join(where) if where else ""
 
     conn = get_db()
     cur = conn.cursor()
+    ensure_identity_review_tables(cur)
+    ensure_application_remarks_table(cur)
+    conn.commit()
     cur.execute("SELECT count(*) FROM applications" + where_sql, params)
     total_count = cur.fetchone()[0]
     page_size = 50
     page_count = (total_count + page_size - 1) // page_size
     page = min(page, max(page_count, 1))
     cur.execute("SELECT id, application_no, applicant_name, mobile, block, village, status, "
-                "submitted_at, doc_path FROM applications" + where_sql +
+                "submitted_at, doc_path, CASE WHEN EXISTS ("
+                "SELECT 1 FROM application_identity_reviews ir WHERE ir.application_id = applications.id) "
+                "THEN (SELECT CASE WHEN reviewed_at IS NULL THEN 'OPEN' ELSE 'REVIEWED' END "
+                "FROM application_identity_reviews ir WHERE ir.application_id = applications.id) "
+                "ELSE 'NONE' END FROM applications" + where_sql +
                 " ORDER BY " + sort_options[sort] + " LIMIT %s OFFSET %s",
                 params + [page_size, (page - 1) * page_size])
     fetched = cur.fetchall()
@@ -847,13 +1085,14 @@ def admin_list():
         "mobile_masked": "••••" + str(row[3])[-4:] if row[3] else "—",
         "block": row[4], "village": row[5], "status": row[6],
         "submitted_at": row[7], "document_present": bool(row[8]),
+        "identity_review_status": row[9],
     } for row in fetched]
     filter_args = {
         "status": status, "application_no": application_no,
         "applicant_name": applicant_name, "mobile": mobile, "block": block,
         "village": village, "submitted_from": submitted_from,
         "submitted_to": submitted_to, "document_state": document_state,
-        "sort": sort,
+        "sort": sort, "identity_review": identity_review,
     }
     previous_url = url_for("admin_list", **filter_args, page=page - 1) if page > 1 else None
     next_url = url_for("admin_list", **filter_args, page=page + 1) if page < page_count else None
@@ -869,6 +1108,9 @@ def admin_view(app_id):
         return redirect(url_for("admin_login"))
     conn = get_db()
     cur = conn.cursor()
+    ensure_identity_review_tables(cur)
+    ensure_application_remarks_table(cur)
+    conn.commit()
     cur.execute("SELECT application_no, applicant_name, mobile, dob, gender, "
                 "marital_status, village, block, bank_account, ifsc, doc_path, "
                 "status, submitted_at, decided_at, decided_by "
@@ -880,36 +1122,219 @@ def admin_view(app_id):
     cur.execute("SELECT at, action, actor, note FROM audit_log "
                 "WHERE application_id = %s ORDER BY at ASC", (app_id,))
     audit = cur.fetchall()
+    cur.execute("SELECT author_role, author, message, created_at FROM application_remarks "
+                "WHERE application_id = %s ORDER BY created_at, id", (app_id,))
+    remarks = cur.fetchall()
+    cur.execute("SELECT outcome, reviewed_by, reviewed_at FROM application_identity_reviews "
+                "WHERE application_id = %s", (app_id,))
+    identity_review_row = cur.fetchone()
+    identity_review = None
+    identity_matches = []
+    identity_documents_complete = False
+    if identity_review_row:
+        identity_review = {
+            "outcome": identity_review_row[0],
+            "reviewed_by": identity_review_row[1],
+            "reviewed_at": identity_review_row[2],
+            "open": identity_review_row[2] is None,
+        }
+        cur.execute(
+            "SELECT a.id, a.application_no, a.mobile, a.block, a.village, a.status, "
+            "a.submitted_at, a.doc_path "
+            "FROM application_identity_review_matches m "
+            "JOIN applications a ON a.id = m.matched_application_id "
+            "WHERE m.application_id = %s ORDER BY a.submitted_at, a.id",
+            (app_id,))
+        identity_matches = [{
+            "id": match[0], "application_no": match[1],
+            "mobile_masked": "••••" + str(match[2])[-4:] if match[2] else "—",
+            "block": match[3], "village": match[4], "status": match[5],
+            "submitted_at": match[6],
+            "document_present": application_document_path(match[7]) is not None,
+        } for match in cur.fetchall()]
+        identity_documents_complete = application_document_path(row[10]) is not None and all(
+            match["document_present"] for match in identity_matches)
     cur.close(); conn.close()
     age_years = age_on(row[3], now_ist().date()) if row[3] else None
     age_eligible = age_years is not None and age_years >= MIN_AGE
     document_type = classify_age_proof_document(row[10])
+    identity_review_csrf = session.get("identity_review_csrf")
+    if not identity_review_csrf:
+        identity_review_csrf = secrets.token_urlsafe(32)
+        session["identity_review_csrf"] = identity_review_csrf
     return render_template("admin_view.html", a=row, app_id=app_id, audit=audit,
                            age_years=age_years, age_eligible=age_eligible,
-                           minimum_age=MIN_AGE, document_type=document_type)
+                           minimum_age=MIN_AGE, document_type=document_type,
+                           identity_review=identity_review,
+                           identity_matches=identity_matches,
+                           identity_documents_complete=identity_documents_complete,
+                           remarks=remarks,
+                           identity_review_csrf=identity_review_csrf)
+
+
+@app.route("/admin/application/<int:app_id>/request-correction", methods=["POST"])
+def admin_request_correction(app_id):
+    if not session.get("admin"):
+        abort(403)
+    submitted_token = request.form.get("csrf_token", "")
+    session_token = session.get("identity_review_csrf", "")
+    if not session_token or not secrets.compare_digest(submitted_token, session_token):
+        abort(400, description="The admin form expired. Reload the application and try again.")
+    message = (request.form.get("remark") or "").strip()
+    if not message or len(message) > 1000:
+        abort(400, description="Explain what document or correction the applicant must provide (up to 1,000 characters).")
+
+    conn = get_db()
+    cur = conn.cursor()
+    try:
+        ensure_application_remarks_table(cur)
+        cur.execute("SELECT application_no, mobile FROM applications WHERE id = %s AND status = 'PENDING' FOR UPDATE",
+                    (app_id,))
+        row = cur.fetchone()
+        if not row:
+            conn.rollback()
+            abort(409, description="Only a pending application can be sent for correction.")
+        cur.execute("UPDATE applications SET status = 'CORRECTION_REQUIRED' "
+                    "WHERE id = %s AND status = 'PENDING'", (app_id,))
+        cur.execute("INSERT INTO application_remarks "
+                    "(application_id, author_role, author, message, created_at) "
+                    "VALUES (%s, 'ADMIN', %s, %s, %s)",
+                    (app_id, session.get("admin_user", ADMIN_USERNAME), message, datetime.now()))
+        write_audit(cur, app_id, "CORRECTION_REQUESTED",
+                    "admin:%s" % session.get("admin_user", ADMIN_USERNAME),
+                    "Admin requested replacement or clearer proof; instructions are in the remarks thread")
+        conn.commit()
+        flash("Correction requested. The applicant can now upload replacement proof and reply in the status portal.")
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close(); conn.close()
+    portal_url = os.environ.get("PUBLIC_BASE_URL", "").rstrip("/")
+    if portal_url:
+        send_sms(row[1], "Sewa Setu: a document update is needed for application %s. Sign in at %s/status to view the admin's instructions and upload replacement proof. Do not send documents by SMS." % (row[0], portal_url))
+    return redirect(url_for("admin_view", app_id=app_id))
+
+
+@app.route("/admin/application/<int:app_id>/remark", methods=["POST"])
+def admin_application_remark(app_id):
+    if not session.get("admin"):
+        abort(403)
+    submitted_token = request.form.get("csrf_token", "")
+    session_token = session.get("identity_review_csrf", "")
+    if not session_token or not secrets.compare_digest(submitted_token, session_token):
+        abort(400, description="The admin form expired. Reload the application and try again.")
+    message = (request.form.get("remark") or "").strip()
+    if not message or len(message) > 1000:
+        abort(400, description="Remarks are required and limited to 1,000 characters.")
+    conn = get_db()
+    cur = conn.cursor()
+    try:
+        ensure_application_remarks_table(cur)
+        cur.execute("SELECT status FROM applications WHERE id = %s FOR UPDATE", (app_id,))
+        row = cur.fetchone()
+        if not row:
+            conn.rollback()
+            abort(404)
+        if row[0] not in ("PENDING", "CORRECTION_REQUIRED"):
+            conn.rollback()
+            abort(409, description="Remarks are closed because the application is no longer active.")
+        cur.execute("INSERT INTO application_remarks "
+                    "(application_id, author_role, author, message, created_at) "
+                    "VALUES (%s, 'ADMIN', %s, %s, %s)",
+                    (app_id, session.get("admin_user", ADMIN_USERNAME), message, datetime.now()))
+        write_audit(cur, app_id, "ADMIN_REMARK", "admin:%s" % session.get("admin_user", ADMIN_USERNAME),
+                    "Admin added a remark; text is in the application remarks thread")
+        conn.commit()
+        flash("Your remark was sent to the applicant.")
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close(); conn.close()
+    return redirect(url_for("admin_view", app_id=app_id))
+
+
+@app.route("/admin/application/<int:app_id>/identity-review", methods=["POST"])
+def admin_identity_review(app_id):
+    """Record an officer's manual comparison of a flagged applicant's ID and photo."""
+    if not session.get("admin"):
+        abort(403)
+    submitted_token = request.form.get("csrf_token", "")
+    session_token = session.get("identity_review_csrf", "")
+    if not session_token or not secrets.compare_digest(submitted_token, session_token):
+        abort(400, description="The review form expired. Reload the application and try again.")
+    if request.form.get("documents_compared") != "yes":
+        abort(400, description="Confirm that you compared both uploaded documents.")
+    outcome = request.form.get("outcome", "").strip().upper()
+    if outcome not in {"SAME_PERSON", "DIFFERENT_PERSON"}:
+        abort(400, description="Choose a valid identity review result.")
+
+    conn = get_db()
+    cur = conn.cursor()
+    try:
+        ensure_identity_review_tables(cur)
+        cur.execute("SELECT a.doc_path, a.status FROM applications a WHERE a.id = %s FOR UPDATE", (app_id,))
+        current_document = cur.fetchone()
+        if not current_document or current_document[1] != "PENDING":
+            conn.rollback()
+            abort(409, description="The applicant must return the correction to review before identity review can be recorded.")
+        cur.execute("SELECT prior.doc_path FROM application_identity_review_matches m "
+                    "JOIN applications prior ON prior.id = m.matched_application_id "
+                    "WHERE m.application_id = %s", (app_id,))
+        earlier_documents = [row[0] for row in cur.fetchall()]
+        document_paths = [current_document[0]] + earlier_documents
+        if not earlier_documents or any(application_document_path(path) is None for path in document_paths):
+            conn.rollback()
+            abort(409, description="The current and earlier uploaded documents are required for identity review.")
+        cur.execute("SELECT outcome, reviewed_at FROM application_identity_reviews "
+                    "WHERE application_id = %s FOR UPDATE", (app_id,))
+        review = cur.fetchone()
+        if not review:
+            conn.rollback()
+            abort(404)
+        if review[1] is not None:
+            conn.rollback()
+            flash("This identity review has already been recorded.")
+            return redirect(url_for("admin_view", app_id=app_id))
+        cur.execute("UPDATE application_identity_reviews SET outcome = %s, reviewed_by = %s, "
+                    "reviewed_at = %s WHERE application_id = %s AND reviewed_at IS NULL",
+                    (outcome, session.get("admin_user", ADMIN_USERNAME), now_ist(), app_id))
+        if cur.rowcount != 1:
+            conn.rollback()
+            abort(409, description="This identity review changed while you were recording it.")
+        write_audit(cur, app_id, "IDENTITY_REVIEW", "admin:%s" % session.get("admin_user", ADMIN_USERNAME),
+                    "Manual uploaded ID-number/photo comparison recorded: " + outcome)
+        conn.commit()
+        flash("Identity review recorded. Continue with the normal case review and decision.")
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close(); conn.close()
+    return redirect(url_for("admin_view", app_id=app_id))
 
 
 @app.route("/admin/application/<int:app_id>/document")
 def admin_application_document(app_id):
-    """Serve an application's uploaded proof only to a signed-in officer."""
-    if not session.get("admin"):
-        return redirect(url_for("admin_login"))
+    """Serve a proof file only to an authenticated admin or its applicant."""
+    if not session.get("admin") and not (session.get("logged_in") and session.get("portal_mobile")):
+        return redirect(url_for("status_login"))
     conn = get_db()
     cur = conn.cursor()
-    cur.execute("SELECT doc_path FROM applications WHERE id = %s", (app_id,))
+    if session.get("admin"):
+        cur.execute("SELECT doc_path FROM applications WHERE id = %s", (app_id,))
+    else:
+        cur.execute("SELECT doc_path FROM applications WHERE id = %s AND mobile = %s",
+                    (app_id, session["portal_mobile"]))
     row = cur.fetchone()
     cur.close(); conn.close()
     if not row or not row[0]:
         abort(404)
 
-    upload_root = Path(UPLOAD_DIR).resolve()
-    document_path = Path(row[0]).resolve()
-    try:
-        document_path.relative_to(upload_root)
-    except ValueError:
+    document_path = application_document_path(row[0])
+    if document_path is None:
         app.logger.warning("refusing document outside upload directory for application id=%s", app_id)
-        abort(404)
-    if not document_path.is_file():
         abort(404)
 
     content_types = {
@@ -940,6 +1365,14 @@ def _bulk_decision_request(cur, request_hash):
 def _render_bulk_decision(request_hash, bulk_request, message=None):
     conn = get_db()
     cur = conn.cursor()
+    ensure_identity_review_tables(cur)
+    conn.commit()
+    cur.execute("SELECT 1 FROM applications a JOIN application_identity_reviews r "
+                "ON r.application_id = a.id WHERE a.application_no = ANY(%s) "
+                "AND r.reviewed_at IS NULL LIMIT 1", (bulk_request[4],))
+    if cur.fetchone():
+        cur.close(); conn.close()
+        abort(409, description="A selected case requires a manual identity review before a decision.")
     cur.execute("SELECT id, application_no, applicant_name, dob, village, block, doc_path, status "
                 "FROM applications WHERE application_no = ANY(%s) AND block = ANY(%s) "
                 "ORDER BY submitted_at, id",
@@ -994,6 +1427,7 @@ def admin_bulk_decision(token):
     cur = conn.cursor()
     try:
         ensure_bulk_decision_table(cur)
+        ensure_identity_review_tables(cur)
         current_request = _bulk_decision_request(cur, request_hash)
         if (not current_request or current_request[0] != session.get("admin_user")
                 or current_request[9] is not None or current_request[7] < datetime.now()):
@@ -1008,6 +1442,11 @@ def admin_bulk_decision(token):
                 or any(row[2] != "PENDING" or row[3] not in assigned_blocks for row in rows)):
             conn.rollback()
             abort(409, description="A selected case is no longer pending or in the officer's assignment.")
+        cur.execute("SELECT 1 FROM application_identity_reviews WHERE application_id = ANY(%s) "
+                    "AND reviewed_at IS NULL LIMIT 1", ([row[0] for row in rows],))
+        if cur.fetchone():
+            conn.rollback()
+            abort(409, description="A selected case requires a manual identity review before a decision.")
         results = []
         for app_id, app_no, _status, _block in rows:
             result = decide_pending_application(cur, app_id, new_status,
@@ -1040,13 +1479,21 @@ def _admin_decide(app_id, new_status, note):
     actor = session.get("admin_user", ADMIN_USERNAME)
     conn = get_db()
     cur = conn.cursor()
-    result = decide_pending_application(cur, app_id, new_status, actor, note)
-    if result:
-        conn.commit()
-        flash("Application %s %s." % (result[0], new_status.lower()))
-    else:
-        flash("Only a pending application can be decided.")
-    cur.close(); conn.close()
+    try:
+        result = decide_pending_application(cur, app_id, new_status, actor, note)
+        if result:
+            conn.commit()
+            flash("Application %s %s." % (result[0], new_status.lower()))
+        else:
+            flash("Only a pending application can be decided.")
+    except IdentityReviewRequired:
+        conn.rollback()
+        flash("Record the required manual identity review before deciding this application.")
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close(); conn.close()
     return redirect(url_for("admin_view", app_id=app_id))
 
 

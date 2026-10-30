@@ -21,7 +21,7 @@ The first filtering pass stays inside the current portal and application model. 
 
 Every filter is validated server-side and SQL values are parameterized. Status, block, and sort choices are allowlisted; invalid date ranges and malformed exact mobile searches fail closed. Filtering does not change case state, infer eligibility, bypass case review, or weaken the reason and audit requirements for decisions. Document category and age remain reviewer clues on the detail page; they are not treated as verified evidence or automatic outcomes.
 
-Defer new officer/supervisor/auditor roles, block assignments in the portal, `UNDER_REVIEW` or `CORRECTION_REQUIRED` statuses, correction notifications, scheme-rule assessments, duplicate/fraud flags, saved views, and statistics until the data model, policy, and authorization rules are defined. Do not expose full bank numbers in queue results. See the pending admin filter scenarios in `EVAL-PLAN.md` before treating this iteration as verified.
+The initial filtering pass deferred new officer/supervisor/auditor roles, portal block assignments, intermediate statuses, correction notifications, scheme-rule assessments, duplicate/fraud flags, saved views, and statistics until their data model, policy, and authorization rules were defined. The user has now defined a narrow duplicate-review rule and a `CORRECTION_REQUIRED` loop for unreadable or unsuitable proof. Their scope and acceptance checks are recorded below. Do not expose full bank numbers in queue results. See the pending admin filter and duplicate-review scenarios in `EVAL-PLAN.md` before treating filtering as verified.
 
 ## Phases and deliverables
 
@@ -242,3 +242,29 @@ unverified.
   Compose, makes a private pre-deploy database dump when the persistent volume
   exists, applies the release without removing volumes, and checks local
   service endpoints and restart policies. Server-side deployment is pending.
+
+### Phase 7 review — cross-mobile identity match review (2026-10-30)
+
+- **User-defined match rule:** Compare exact applicant name after case and
+  whitespace normalization plus exact date of birth, and only flag when the
+  earlier application uses a different mobile number. Search prior
+  applications regardless of their current status. This is a possible-match
+  signal, not an automatic duplicate finding or rejection.
+- **Human review:** Keep the new application pending and show the current and
+  prior protected document links to the signed-in admin. Require the admin to
+  compare the identification number and photo on the uploaded documents and
+  record only `SAME_PERSON` or `DIFFERENT_PERSON`; do not store extracted ID
+  numbers, photos, or OCR text. Do not allow a portal, officer MCP, bulk, or
+  deemed-approval path to decide the application while the review is open.
+- **Correction loop:** If proof is missing, unclear, or unsuitable for the
+  photo-ID comparison, the admin may move the existing pending application to
+  `CORRECTION_REQUIRED` with instructions. The applicant signs into the
+  ownership-checked status portal, uploads replacement proof, and can exchange
+  remarks with the admin. The upload returns that same active application to
+  `PENDING`; it does not create a second application. Requests, remarks, and
+  resubmissions are timestamped and audited. No decision or deemed approval is
+  allowed while correction is requested.
+- **Release work:** Add an additive migration, serialized cross-channel
+  submission checks, admin queue/dashboard flags, an audited review action, and
+  the decision gates. Deployment and synthetic acceptance checks remain
+  pending; the deployment script takes a database backup before migration.
