@@ -66,6 +66,14 @@ class ActiveApplicationExists(Exception):
 class IdentityReviewRequired(Exception):
     pass
 
+
+class CorrectionApplicationNotFound(Exception):
+    pass
+
+
+class CorrectionNotRequired(Exception):
+    pass
+
 SMS_GATEWAY_URL = config.get("app", "sms_gateway_url")
 OTP_VALIDITY_SECONDS = config.getint("app", "otp_validity_seconds")
 UPLOAD_DIR = config.get("app", "upload_dir")
@@ -443,6 +451,38 @@ def create_application(cur, mobile, cleaned):
                     (mobile, hash_password(portal_pass)))
     write_audit(cur, new_id, "SUBMIT", "applicant:%s" % mobile)
     return new_id, app_no
+
+
+def resubmit_application_document(cur, app_id, mobile, doc_path, remark=""):
+    """Replace proof on the authenticated applicant's correction-requested case."""
+    ensure_application_remarks_table(cur)
+    if application_document_path(doc_path) is None:
+        raise ValueError("replacement document must be a supported file under the upload directory")
+    remark = (remark or "").strip()
+    if len(remark) > 1000:
+        raise ValueError("remark must be 1,000 characters or fewer")
+    cur.execute("SELECT application_no, status FROM applications "
+                "WHERE id = %s AND mobile = %s FOR UPDATE", (app_id, mobile))
+    row = cur.fetchone()
+    if not row:
+        raise CorrectionApplicationNotFound()
+    if row[1] != "CORRECTION_REQUIRED":
+        raise CorrectionNotRequired()
+    cur.execute("UPDATE applications SET doc_path = %s, status = 'PENDING' "
+                "WHERE id = %s AND mobile = %s AND status = 'CORRECTION_REQUIRED'",
+                (doc_path, app_id, mobile))
+    if cur.rowcount != 1:
+        raise CorrectionNotRequired()
+    write_audit(cur, app_id, "DOCUMENT_RESUBMITTED", "applicant:%s" % mobile,
+                "Applicant uploaded replacement proof")
+    if remark:
+        cur.execute("INSERT INTO application_remarks "
+                    "(application_id, author_role, author, message, created_at) "
+                    "VALUES (%s, 'APPLICANT', %s, %s, %s)",
+                    (app_id, mobile, remark, datetime.now()))
+        write_audit(cur, app_id, "APPLICANT_REMARK", "applicant:%s" % mobile,
+                    "Applicant added a remark; text is in the application remarks thread")
+    return row[0]
 
 
 def withdraw_pending_application(cur, app_id, mobile):
@@ -832,14 +872,15 @@ def applicant_correction(app_id):
             new_path = os.path.join(UPLOAD_DIR, secrets.token_hex(20) + suffix)
             with open(new_path, "wb") as output:
                 output.write(content)
-            cur.execute("UPDATE applications SET doc_path = %s, status = 'PENDING' "
-                        "WHERE id = %s AND mobile = %s AND status = 'CORRECTION_REQUIRED'",
-                        (new_path, app_id, session["portal_mobile"]))
-            if cur.rowcount != 1:
+            try:
+                resubmit_application_document(cur, app_id, session["portal_mobile"], new_path, remark)
+                remark = ""
+            except CorrectionApplicationNotFound:
+                conn.rollback()
+                abort(404)
+            except CorrectionNotRequired:
                 conn.rollback()
                 abort(409, description="The application changed while you were uploading.")
-            write_audit(cur, app_id, "DOCUMENT_RESUBMITTED", "applicant:%s" % session["portal_mobile"],
-                        "Applicant uploaded replacement proof")
         if remark:
             cur.execute("INSERT INTO application_remarks "
                         "(application_id, author_role, author, message, created_at) "

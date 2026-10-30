@@ -457,16 +457,12 @@ async def main() -> None:
             timeout=10,
         )
         duplicate_upload.raise_for_status()
-        duplicate_draft = _structured(await citizen.call_tool("prepare_application", {
+        duplicate = await citizen.call_tool("prepare_application", {
             "application": application,
             "age_proof_upload_ref": duplicate_upload.json()["age_proof_upload_ref"],
-        }))
-        _confirm_on_portal_page(duplicate_draft["confirmation_id"], confirm=True)
-        duplicate = await citizen.call_tool("submit_application", {
-            "confirmation_id": duplicate_draft["confirmation_id"],
         })
         assert duplicate.is_error and _error_code(duplicate) == "DUPLICATE_ACTIVE_APPLICATION"
-        report["checks"].append({"id": "CIT-06", "result": "PASS", "detail": "A second active synthetic application was refused."})
+        report["checks"].append({"id": "CIT-06", "result": "PASS", "detail": "A second active synthetic application was refused before creating a draft or confirmation."})
     finally:
         await _close(citizen, citizen_http)
 
@@ -539,7 +535,55 @@ async def main() -> None:
         report["checks"].append({
             "id": "CIT-08-PORTAL-TO-MCP",
             "result": "PASS",
-            "detail": "An application created through the portal's shared validation/persistence path is visible to its authenticated citizen through the MCP.",
+            "detail": "A new application created through the portal is visible to its authenticated citizen through MCP status lookup.",
+        })
+        conn = portal.get_db(); cur = conn.cursor()
+        cur.execute("UPDATE applications SET status = 'CORRECTION_REQUIRED' WHERE application_no = %s AND mobile = %s",
+                    (portal_application_no, portal_mobile))
+        assert cur.rowcount == 1
+        conn.commit(); cur.close(); conn.close()
+        portal_case = _structured(await portal_client.call_tool("get_my_application_status", {
+            "application_no": portal_application_no,
+        }))
+        assert portal_case["status"] == "CORRECTION_REQUIRED" and portal_case["block"] == "Borgaon"
+        assert "do not start another application" in portal_case["next_action"].lower()
+        correction_link = _structured(await portal_client.call_tool("create_correction_upload_link", {
+            "application_no": portal_application_no,
+        }))
+        duplicate_link = await portal_client.call_tool("create_age_proof_upload_link", {})
+        assert duplicate_link.is_error and _error_code(duplicate_link) == "CORRECTION_REQUIRED"
+        correction_upload_response = requests.post(
+            "http://mcp-citizen:8001/upload-form",
+            data={"ticket": correction_link["ticket_id"]},
+            files={"file": ("synthetic-replacement-id.pdf", proof, "application/pdf")},
+            timeout=10,
+        )
+        correction_upload_response.raise_for_status()
+        checked = _structured(await portal_client.call_tool("check_correction_upload", {
+            "application_no": portal_application_no,
+            "ticket_id": correction_link["ticket_id"],
+        }))
+        assert checked["uploaded"] is True
+        corrected = _structured(await portal_client.call_tool("submit_application_correction", {
+            "application_no": portal_application_no,
+            "correction_upload_ref": checked["correction_upload_ref"],
+            "remark": "Synthetic evaluation replacement document.",
+        }))
+        assert corrected["application_no"] == portal_application_no
+        assert corrected["status"] == "PENDING" and corrected["updated_existing_application"] is True
+        corrected_status = _structured(await portal_client.call_tool("get_my_application_status", {
+            "application_no": portal_application_no,
+        }))
+        assert any(item["message"] == "Synthetic evaluation replacement document." for item in corrected_status["remarks"])
+        conn = portal.get_db(); cur = conn.cursor()
+        cur.execute("SELECT COUNT(*), MIN(status) FROM applications WHERE mobile = %s", (portal_mobile,))
+        correction_count, correction_status = cur.fetchone()
+        cur.close(); conn.close()
+        assert correction_count == 1 and correction_status == "PENDING"
+        report["checks"].append({
+            "id": "CIT-MCP-CORR-01",
+            "result": "PASS",
+            "detail": "An owned correction-requested case was corrected through MCP upload tools; the same application returned to PENDING, and new-case upload was refused.",
         })
     finally:
         await _close(portal_client, portal_http)

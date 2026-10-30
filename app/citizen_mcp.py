@@ -149,6 +149,30 @@ def _subject(ctx: Context) -> tuple[str, str]:
     return access.subject, access.subject.split(":", 1)[1]
 
 
+def _active_application_for_mobile(mobile: str):
+    conn = portal.get_db()
+    cur = conn.cursor()
+    try:
+        return portal.active_application(cur, mobile)
+    finally:
+        cur.close()
+        conn.close()
+
+
+def _active_application_error(application):
+    application_no, status = application[1], application[2]
+    if status == "CORRECTION_REQUIRED":
+        _tool_error(
+            "CORRECTION_REQUIRED",
+            "This mobile already has an application awaiting a document correction. Do not start or submit a new application. Use get_my_application_status for this application, then create_correction_upload_link, check_correction_upload, and submit_application_correction to update the existing application.",
+            application_no=application_no,
+            status=status,
+        )
+    _tool_error("DUPLICATE_ACTIVE_APPLICATION",
+                "An active application already exists for this mobile number. Check its status instead of creating another application.",
+                application_no=application_no, status=status)
+
+
 def _prune(now: float | None = None) -> None:
     now = now or time.time()
     for ref, item in list(_UPLOADS.items()):
@@ -213,6 +237,7 @@ async def _upload(request: Request) -> JSONResponse:
         _UPLOADS[_reference_key(reference)] = {
             "subject": access.subject, "path": str(path), "created": now,
             "expires": now + TTL_SECONDS, "used": False,
+            "purpose": "new_application",
         }
     return JSONResponse({"age_proof_upload_ref": reference, "expires_in_seconds": TTL_SECONDS})
 
@@ -240,8 +265,8 @@ input,button{{font:inherit;padding:.7rem;max-width:100%}}button{{background:#124
 .note{{background:#f2f6fa;padding:1rem}}#message{{margin-top:1rem}}
 </style>
 <main>
-<h1>Upload age proof</h1>
-<p class="note">Choose a JPG, PNG, or PDF file up to 5 MB. The file is sent securely to Sewa Setu and is not added to this chat.</p>
+<h1>Upload application document</h1>
+<p class="note">Choose the requested JPG, PNG, or PDF document up to 5 MB. The file is sent securely to Sewa Setu and is not added to this chat.</p>
 {message_html}
 <form id="upload-form" method="post" action="/upload-form" enctype="multipart/form-data">
 <input type="hidden" name="ticket" id="ticket">
@@ -458,6 +483,10 @@ async def _upload_with_ticket(request: Request) -> JSONResponse:
         _UPLOADS[_reference_key(reference)] = {
             "subject": item["subject"], "path": str(path), "created": now,
             "expires": now + TTL_SECONDS, "used": False,
+            "purpose": item.get("purpose", "new_application"),
+            "application_id": item.get("application_id"),
+            "application_no": item.get("application_no"),
+            "ticket_key": key,
         }
         item["upload_ref"] = reference
         item["uploaded"] = True
@@ -478,13 +507,17 @@ def get_scheme_information() -> dict[str, Any]:
         "required_fields": ["name", "date of birth", "village", "block", "bank account", "age-proof upload"],
         "residency": "Prototype accepts a declared village in a supported block; formal proof policy is unresolved.",
         "age_proof": "The portal checks that an upload is present and has an accepted file type/size; it does not verify document contents or category.",
+        "existing_application": "Before creating a new application, check list_my_applications or get_my_application_status. If status is CORRECTION_REQUIRED, do not create a new application; use create_correction_upload_link, check_correction_upload, and submit_application_correction to update the existing case.",
     }
 
 
 @server.tool()
 async def create_age_proof_upload_link(ctx: Context) -> dict[str, Any]:
     """Create a private, one-use browser upload link for this citizen's age-proof file."""
-    subject, _mobile = _subject(ctx)
+    subject, mobile = _subject(ctx)
+    existing = _active_application_for_mobile(mobile)
+    if existing:
+        _active_application_error(existing)
     ticket = secrets.token_urlsafe(32)
     now = time.time()
     async with _LOCK:
@@ -494,6 +527,7 @@ async def create_age_proof_upload_link(ctx: Context) -> dict[str, Any]:
             "subject": subject, "created": now,
             "expires": now + UPLOAD_LINK_TTL_SECONDS,
             "uploaded": False, "uploading": False, "upload_ref": None,
+            "purpose": "new_application",
         }
     origin = f"{urlparse(RESOURCE).scheme}://{urlparse(RESOURCE).netloc}"
     return {
@@ -513,7 +547,7 @@ async def check_age_proof_upload(ticket_id: str, ctx: Context) -> dict[str, Any]
     async with _LOCK:
         _prune(now)
         item = _UPLOAD_TICKETS.get(key)
-        if not item or item["subject"] != subject or item["expires"] <= now:
+        if not item or item["subject"] != subject or item["expires"] <= now or item.get("purpose") != "new_application":
             _tool_error("UPLOAD_LINK_INVALID", "This upload link is missing, expired, or belongs to another sign-in. Request a new one.")
         if not item["uploaded"]:
             return {"uploaded": False, "message": "The file is not uploaded yet. Ask the applicant to open the upload link and submit the file, then check again."}
@@ -526,6 +560,110 @@ async def check_age_proof_upload(ticket_id: str, ctx: Context) -> dict[str, Any]
             "age_proof_upload_ref": reference,
             "expires_in_seconds": max(0, int(upload["expires"] - now)),
         }
+
+
+@server.tool()
+async def create_correction_upload_link(application_no: str, ctx: Context) -> dict[str, Any]:
+    """Create a one-use upload link bound to this citizen's correction-requested existing case."""
+    subject, mobile = _subject(ctx)
+    if not re.fullmatch(r"SSP\d{8}", application_no):
+        _tool_error("APPLICATION_NOT_FOUND", "No application with that number was found for this sign-in.")
+    conn = portal.get_db(); cur = conn.cursor()
+    cur.execute("SELECT id, status FROM applications WHERE application_no = %s AND mobile = %s AND block = ANY(%s)",
+                (application_no, mobile, sorted(ALLOWED_BLOCKS)))
+    row = cur.fetchone(); cur.close(); conn.close()
+    if not row:
+        _tool_error("APPLICATION_NOT_FOUND", "No application with that number was found for this sign-in.")
+    if row[1] != "CORRECTION_REQUIRED":
+        _tool_error("CORRECTION_NOT_REQUIRED", "This application is not awaiting a document correction.", status=row[1])
+    ticket = secrets.token_urlsafe(32); now = time.time()
+    async with _LOCK:
+        _prune(now); _bounded_cache(_UPLOAD_TICKETS, {"created": now})
+        _UPLOAD_TICKETS[_reference_key(ticket)] = {
+            "subject": subject, "created": now, "expires": now + UPLOAD_LINK_TTL_SECONDS,
+            "uploaded": False, "uploading": False, "upload_ref": None,
+            "purpose": "correction", "application_id": row[0], "application_no": application_no,
+        }
+    origin = f"{urlparse(RESOURCE).scheme}://{urlparse(RESOURCE).netloc}"
+    return {"application_no": application_no, "upload_url": f"{origin}/upload-form#{ticket}",
+            "ticket_id": ticket, "expires_in_seconds": UPLOAD_LINK_TTL_SECONDS,
+            "instructions": "Open the link and upload the clearer or replacement identification document. It updates this existing application. Return here and call check_correction_upload, then submit_application_correction. Do not create a new application."}
+
+
+@server.tool()
+async def check_correction_upload(application_no: str, ticket_id: str, ctx: Context) -> dict[str, Any]:
+    """Check a replacement document upload for the authenticated citizen's existing case."""
+    subject, mobile = _subject(ctx)
+    if not re.fullmatch(r"SSP\d{8}", application_no):
+        _tool_error("APPLICATION_NOT_FOUND", "No application with that number was found for this sign-in.")
+    conn = portal.get_db(); cur = conn.cursor()
+    cur.execute("SELECT id, status FROM applications WHERE application_no = %s AND mobile = %s AND block = ANY(%s)",
+                (application_no, mobile, sorted(ALLOWED_BLOCKS)))
+    row = cur.fetchone(); cur.close(); conn.close()
+    if not row:
+        _tool_error("APPLICATION_NOT_FOUND", "No application with that number was found for this sign-in.")
+    if row[1] != "CORRECTION_REQUIRED":
+        _tool_error("CORRECTION_NOT_REQUIRED", "This application is no longer awaiting a document correction.", status=row[1])
+    key = _reference_key(ticket_id); now = time.time()
+    async with _LOCK:
+        _prune(now); item = _UPLOAD_TICKETS.get(key)
+        if (not item or item["subject"] != subject or item["expires"] <= now
+                or item.get("purpose") != "correction" or item.get("application_id") != row[0]):
+            _tool_error("UPLOAD_LINK_INVALID", "This correction upload link is missing, expired, or belongs to another application. Request a new link.")
+        if not item["uploaded"]:
+            return {"uploaded": False, "application_no": application_no,
+                    "message": "The applicant has not uploaded the replacement document yet."}
+        reference = item.get("upload_ref")
+        upload = _UPLOADS.get(_reference_key(reference or ""))
+        if (not upload or upload["subject"] != subject or upload.get("purpose") != "correction"
+                or upload.get("application_id") != row[0] or upload["expires"] <= now or upload.get("used")):
+            _tool_error("UPLOAD_INVALID", "The correction upload expired or was already used. Request a new upload link.")
+        return {"uploaded": True, "application_no": application_no, "correction_upload_ref": reference,
+                "expires_in_seconds": max(0, int(upload["expires"] - now))}
+
+
+@server.tool()
+async def submit_application_correction(application_no: str, correction_upload_ref: str,
+                                        ctx: Context, remark: str = "") -> dict[str, Any]:
+    """Replace the document on an owned CORRECTION_REQUIRED case; never creates a new application."""
+    subject, mobile = _subject(ctx)
+    if not re.fullmatch(r"SSP\d{8}", application_no):
+        _tool_error("APPLICATION_NOT_FOUND", "No application with that number was found for this sign-in.")
+    if len(remark or "") > 1000:
+        _tool_error("INVALID_REMARK", "A remark must be 1,000 characters or fewer.")
+    upload = _UPLOADS.get(_reference_key(correction_upload_ref))
+    if (not upload or upload.get("subject") != subject or upload.get("purpose") != "correction"
+            or upload.get("application_no") != application_no or upload.get("used")
+            or upload.get("expires", 0) <= time.time()):
+        _tool_error("UPLOAD_INVALID", "This correction upload is missing, expired, already used, or belongs to another application.")
+    conn = portal.get_db(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT id FROM applications WHERE application_no = %s AND mobile = %s AND block = ANY(%s)",
+                    (application_no, mobile, sorted(ALLOWED_BLOCKS)))
+        row = cur.fetchone()
+        if not row or row[0] != upload.get("application_id"):
+            conn.rollback()
+            _tool_error("APPLICATION_NOT_FOUND", "No application with that number was found for this sign-in.")
+        try:
+            result_no = portal.resubmit_application_document(cur, row[0], mobile, upload["path"], remark)
+        except portal.CorrectionNotRequired:
+            conn.rollback()
+            _tool_error("CORRECTION_NOT_REQUIRED", "This application is no longer awaiting a document correction.")
+        except portal.CorrectionApplicationNotFound:
+            conn.rollback()
+            _tool_error("APPLICATION_NOT_FOUND", "No application with that number was found for this sign-in.")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close(); conn.close()
+    upload["used"] = True
+    if upload.get("ticket_key"):
+        _UPLOAD_TICKETS.pop(upload["ticket_key"], None)
+    portal.send_sms(mobile, "Sewa Setu: replacement document received for application %s. Track it at the status portal." % result_no)
+    return {"application_no": result_no, "status": "PENDING", "updated_existing_application": True,
+            "message": "Replacement document added to the existing application. No new application was created."}
 
 
 @server.tool()
@@ -543,6 +681,9 @@ async def prepare_application(application: ApplicationFields, age_proof_upload_r
     errors, cleaned = portal.validate_application(application, with_upload["path"])
     if errors:
         _tool_error("VALIDATION_FAILED", "The portal's shared validation found fields to correct.", field_errors=errors)
+    existing = _active_application_for_mobile(mobile)
+    if existing:
+        _active_application_error(existing)
     summary = {
         "applicant_name": cleaned["applicant_name"],
         "date_of_birth": cleaned["dob"].strftime("%d/%m/%Y"),
@@ -611,7 +752,7 @@ async def submit_application(
     except portal.ActiveApplicationExists as duplicate:
         conn.rollback()
         existing = duplicate.application
-        _tool_error("DUPLICATE_ACTIVE_APPLICATION", "An active application already exists for this mobile number.", application_no=existing[1], status=existing[2])
+        _active_application_error(existing)
     except Exception:
         conn.rollback()
         raise
@@ -649,7 +790,8 @@ def list_my_applications(ctx: Context, page_size: int = 20, cursor: str = "") ->
     rows = rows[:page_size]
     return {"applications": [{"application_no": r[0], "block": r[1], "status": r[2],
                                "submitted_at": r[3].isoformat() if r[3] else None,
-                               "decided_at": r[4].isoformat() if r[4] else None} for r in rows],
+                               "decided_at": r[4].isoformat() if r[4] else None,
+                               "next_action": ("Use create_correction_upload_link, check_correction_upload, and submit_application_correction to update this existing application; do not create another." if r[2] == "CORRECTION_REQUIRED" else None)} for r in rows],
             "next_cursor": base64.urlsafe_b64encode(str(offset + page_size).encode("ascii")).decode("ascii").rstrip("=") if more else None}
 
 
@@ -669,15 +811,22 @@ def get_my_application_status(application_no: str, ctx: Context) -> dict[str, An
                     "(SELECT id FROM applications WHERE application_no = %s) "
                     "AND action IN ('APPROVED','REJECTED','DEEMED_APPROVED') ORDER BY at DESC LIMIT 1", (application_no,))
         decision = cur.fetchone()
+        cur.execute("SELECT author_role, message, created_at FROM application_remarks "
+                    "WHERE application_id = (SELECT id FROM applications WHERE application_no = %s) "
+                    "ORDER BY created_at ASC LIMIT 100", (application_no,))
+        remarks = cur.fetchall()
     else:
         decision = None
+        remarks = []
     cur.close(); conn.close()
     if not row:
         _tool_error("APPLICATION_NOT_FOUND", "No application with that number was found for this sign-in.")
     return {"application_no": row[0], "applicant_name": row[1], "village": row[2], "block": row[3],
             "status": row[4], "submitted_at": row[5].isoformat() if row[5] else None,
             "decided_at": row[6].isoformat() if row[6] else None,
-            "decision_note": decision[1] if decision else None}
+            "decision_note": decision[1] if decision else None,
+            "remarks": [{"author": r[0], "message": r[1], "created_at": r[2].isoformat() if r[2] else None} for r in remarks],
+            "next_action": ("This application needs a replacement document. Do not start another application. Use create_correction_upload_link, check_correction_upload, then submit_application_correction." if row[4] == "CORRECTION_REQUIRED" else None)}
 
 
 @server.tool()
